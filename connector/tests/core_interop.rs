@@ -80,6 +80,21 @@ fn confirm_hearing(
     call.report_hearing(&history_id, utterance_id, outcome, heard_chars);
 }
 
+/// A tag value as the connector writes it: bare when plain, JSON-quoted otherwise.
+fn tag_value(value: &str) -> String {
+    let plain = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_:.@/+".contains(c));
+    if plain {
+        value.to_owned()
+    } else {
+        serde_json::to_string(value)
+            .unwrap()
+            .replace('[', "\\u005b")
+    }
+}
+
 fn assert_unheard_envelope(message: &Value) {
     let envelope = message["envelope"].as_str().unwrap();
     let unheard = &message["unheard"];
@@ -88,17 +103,14 @@ fn assert_unheard_envelope(message: &Value) {
         unheard.get("replies").is_none(),
         "no reply texts: {message}"
     );
+    assert!(envelope.contains(" unheard="), "{message}");
     assert!(
-        envelope.contains("[Sidevoice] The person did not hear"),
-        "{message}"
-    );
-    assert!(
-        envelope.contains(&serde_json::to_string(&unheard["from"]).unwrap()),
+        envelope.contains(&tag_value(unheard["from"].as_str().unwrap())),
         "{message}"
     );
     if let Some(heard) = unheard.get("heard_up_to") {
         assert!(
-            envelope.contains(&serde_json::to_string(heard).unwrap()),
+            envelope.contains(&tag_value(heard.as_str().unwrap())),
             "{message}"
         );
     }
