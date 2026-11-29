@@ -12,39 +12,6 @@ use sidevoice_connector::platform::fs::{Files, Fs};
 use std::time::Duration;
 use support::*;
 
-/// The pinned core refused a reply published during an open turn until sidevoice-core#270, which holds it instead.
-/// While the pin predates that, the tests of the new behaviour stop at their first such publication; they run for real
-/// at the pin bump, which also deletes this helper and its call sites.
-fn pin_predates_held_replies(published: &Value) -> bool {
-    let old = published["status"] == "rejected" && published["reason"] == "user_speaking";
-    // The release that carries sidevoice-core#270 is the next core minor after the pin at the time of writing (v0.19.0):
-    // v0.20.0. From that pin on the skip must not survive: fail loudly so the bump deletes this helper.
-    let pinned = pinned_core_version();
-    assert!(
-        pinned < semver::Version::new(0, 20, 0),
-        "the core pin is v{pinned}, which includes sidevoice-core#270 (v0.20.0): delete pin_predates_held_replies and its call sites"
-    );
-    if old {
-        eprintln!(
-            "skipped: the pinned core predates sidevoice-core#270 (held replies); remove at the pin bump"
-        );
-    }
-    old
-}
-
-/// The core release in the workspace `sidevoice-platform` tag.
-fn pinned_core_version() -> semver::Version {
-    let manifest: toml::Table =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml"))
-            .expect("workspace manifest")
-            .parse()
-            .expect("workspace manifest is toml");
-    let tag = manifest["workspace"]["dependencies"]["sidevoice-platform"]["tag"]
-        .as_str()
-        .expect("sidevoice-platform is pinned by tag");
-    semver::Version::parse(tag.trim_start_matches('v')).expect("the core tag is a version")
-}
-
 fn assistant_history_id(
     profile: &Profile,
     call: &Presentation,
@@ -465,10 +432,6 @@ fn t02c_t02d_reply_during_an_open_turn_is_held_and_an_empty_turn_sends_no_note()
         "revision":started["revision"],"epoch":started["epoch"],
         "event_id":"refused-event","utterance_id":"refused-utterance"});
     let held = mcp.tool("voice_say", args.clone());
-    if pin_predates_held_replies(&held) {
-        mcp.stop();
-        return;
-    }
     assert_eq!(held["status"], "published", "{held}");
     assert!(held.get("reason").is_none(), "{held}");
     let outbox: serde_json::Value =
@@ -1135,10 +1098,6 @@ fn t02c_t02d_held_reply_meets_words_or_empty_input_in_both_modes() {
                 "session_id":call.session,"revision":started["revision"],"epoch":started["epoch"],
                 "event_id":"held-event","utterance_id":"held-utterance"}),
             );
-            if pin_predates_held_replies(&held) {
-                mcp.stop();
-                continue;
-            }
             assert_eq!(held["status"], "published", "{held}");
             call.report_turn("finished", "open", words);
             if let Some(words) = words {
@@ -1502,10 +1461,6 @@ fn t02c_t02d_backlogged_other_conversation_does_not_disturb_a_held_reply() {
             "session_id":call.session,"revision":started["revision"],"epoch":started["epoch"],
             "event_id":"new-event","utterance_id":"new-utterance"}),
         );
-        if pin_predates_held_replies(&held) {
-            mcp.stop();
-            continue;
-        }
         assert_eq!(held["status"], "published", "{held}");
         call.report_turn("finished", "open", words);
         if let Some(words) = words {
