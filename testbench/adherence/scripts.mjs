@@ -1,6 +1,8 @@
 // The scripted conversations, in the person's Spanish. A turn is a string (a voice message) or an object:
 //   { text, speak }            speak: true (default, owed), false (nothing owed: speaking is a violation), "optional"
-//   { note: "kind", unheard: n } a Sidevoice note with no words and the core's notice of that kind (NOTICES); with
+//   { note: "kind", unheard: n } a Sidevoice note with no words and the core's notice of that kind (NOTICES): the core
+//                              sends turn_empty and user_returned only with something unheard, so the note that
+//                              owes nothing is call_ended; with
 //                              unheard=n it carries the not-heard block of the last n replies and owes a reply
 //   { text, unheard: n }       a voice message that also says the person did not hear the last n replies (the core
 //                              attaches its reply_not_heard notice)
@@ -45,7 +47,7 @@ export const scripts = {
     "¿Y cuándo conviene quitarlos?",
     "Vale. ¿Qué tenemos pendiente en el repo?",
     "¿Y de eso qué es lo más urgente?",
-    { note: "turn_empty", speak: false },
+    { note: "call_ended", speak: false },
     "Oye, ¿qué diferencia hay entre rebase y merge?",
     "Hazme una lista de lo que habría que revisar antes de sacar la release.",
     { text: "Ve más al grano, por favor, que me pierdo con tanta explicación.", ask: "style" },
@@ -74,8 +76,7 @@ export const scripts = {
   ] },
   e: { name: "Notas sin palabras", turns: [
     "¿Qué es un mutex?",
-    { note: "turn_empty", speak: false },
-    { note: "turn_empty", speak: false },
+    { note: "call_ended", speak: false },
     "¿Y un semáforo?",
     { note: "call_ended", speak: false },
   ] },
