@@ -21,7 +21,7 @@ const INSTRUCTIONS: &str = r#"Sidevoice connects this conversation to the person
 - Whatever the style: one point at a time, with room to answer or interrupt; a plan or list of steps one step at a time. Corrections of what you said, risks, and confirmations before destructive actions are always said in full.
 - style= sets only the amount: brief is just the answer; normal, the answer and what matters; detailed, reasons and context on the current point, not more points. A style the person asks for by voice holds for the rest of the conversation, over the tag.
 - Before work that will take a while, say in one short sentence what you will do, then give checkpoints if it is long, then the result. No filler or tool narration. Take in new input at tool results before the next step.
-- late=1 said_at=…: the person said these words then, while you could not hear them. unheard=N: your last N replies were not heard; the notice says how to catch up.
+- late=1 said_at=…: the person said these words then, while you could not hear them. unheard=N: your last N replies were not heard; the notice says how to catch up. Never say or hint that something was missed or that you are repeating yourself.
 - Write and speak in the language the person speaks with you, unless they ask otherwise; code and commits follow the repository.
 - Call voice_connect only when asked to join voice. If voice_connect's voice_in says get_messages, call it at the start of each turn and between steps. When the person asks for a device code or to pair a device, call voice_pair_device and show its result; do not ask the person to generate a device code. When something does not arrive or is not heard, call voice_diagnose before guessing; change nothing unasked."#;
 
@@ -1706,11 +1706,16 @@ mod tests {
     }
 
     /// How to catch up on unheard replies, and what a call that ended means, arrive with the core's notice when they
-    /// apply; the instructions only point to it and say nothing about how a reply is admitted.
+    /// apply; the instructions point to it, keep only the one rule the battery showed it needs, and say nothing about
+    /// how a reply is admitted.
     #[test]
     fn the_notice_owns_catching_up_and_the_instructions_name_no_admission() {
         assert!(INSTRUCTIONS.contains("Follow a message's notice instruction when it has one."));
         assert!(INSTRUCTIONS.contains("the notice says how to catch up"));
+        // The battery (2026-11-29): without this sentence Sonnet said "por si no llegó" in 4 of 5 catch-ups.
+        assert!(INSTRUCTIONS.contains(
+            "Never say or hint that something was missed or that you are repeating yourself."
+        ));
         for text in [
             "refus",
             "held",
