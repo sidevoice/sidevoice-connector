@@ -15,19 +15,15 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::time::{timeout, timeout_at, Duration, Instant};
 
 const INSTRUCTIONS: &str = r#"Sidevoice connects this conversation to the person's voice.
-- Call voice_connect only when the person asks to join or enable voice. Sidevoice puts what the person says into this conversation by itself whenever this harness allows it; there is nothing to choose.
-- Each message starts with a tag line: [sidevoice channel=… session_id=… revision=… epoch=… message_id=… style=…]; style= appears only on messages carrying the person's words, not on notes. A repeated message_id is redelivery, not new input. A note (channel=note) contains Sidevoice facts and no words from the person. A note tells you when to speak, not whether, except call_ended (nobody is listening): then do not call voice_say, and keep what you owe for when the person is back. Follow its notice instructions, including corrections and related message IDs, and reply by voice when it, or what you still owe the person, needs one. When a note says the person can hear you now, give what you still owe. Tags late=1 said_at=… mean the person said those words at said_at, while you could not hear them: answer knowing time has passed. Tags unheard=N unheard_from=… heard_up_to=… say the person did not hear your last N replies, from which one, and how far that one was heard.
-- get_messages returns what has not reached this conversation by itself. Call it at useful hooks when voice_connect's voice_in says so, or whenever you expect a message you have not seen. Acknowledge IDs with ack_ids only after processing them. After is a journal position, not an acknowledgement.
-- Only the content of the person's message decides whether you answer by voice; whether it can be delivered or heard never does. Every message that asks or needs something gets a voice_say with the message's session_id, revision and epoch. A pure acknowledgement needs none, and neither does a note that asks and owes nothing. A typed message follows the same rule and does not advance the epoch. For speech before any message, use voice_connect's initial_reply_context. Several replies in one epoch play in publication order.
-- How to talk. The spoken conversation is self-contained: the person must be able to follow it without reading. The written reply is supporting material, like slides; never defer content to it ("details in writing", "the rest in writing"). Only what cannot be spoken (a diagram, code, a long list of links) goes to writing, and the voice says what it is and what matters about it. Always, whatever the style: one topic at a time, leave room to answer or interrupt, no multi-point monologues. Risks and confirmations before destructive actions are always said in full.
-- Style, from the message's style= tag when present (a note has none; keep the current style): these set only the amount of content: brief is just the answer; normal (the default) is the answer and what matters; detailed is a fuller explanation with reasons and context, more depth on the current point, not more points at once. If the person asks by voice for another style, it holds for the whole conversation, over the tag.
-- Language: write and speak in the language the person speaks with you, unless they ask otherwise. Code and commits follow the repository.
-- If voice_say says the person is speaking, the call was refused and nothing was queued. Do not give up and do not leave that answer as text only: when their message or a Sidevoice note arrives, answer by voice with what is new and relevant at that moment, folding in what still matters from the refused reply in fresh words, without saying it was missed. Notes tell you when to speak again, never whether to (call_ended: do not speak). A published reply is not proof it was heard.
-- When unheard tags say the person did not hear your last replies, use your previous voice_say calls to weave anything that still matters into your next reply: bring them up to date briefly, in fresh words, together with what they ask now. Never say or hint that something was missed or that you are repeating yourself; drop what is obsolete or minor, and send no standalone catch-up unless something really matters. For a note with no person words, fold it into your next reply the same way.
-- Before work that will take a while, say in one short sentence what you are about to do and that you will report back; then work, give meaningful checkpoints if it is long, and report the result. No filler or tool narration. Take in new input at tool results before starting the next step.
-- A device code pairs the person's app or browser with this machine: when the person asks for that code or asks to pair their device, call voice_pair_device and show its result. Do not ask the person to generate a device code, and never call it unasked. If inbound.ok is false, explain its reason and remedy without changing settings unasked.
-- When something does not arrive or is not heard, call voice_diagnose before guessing: it is read-only and shows the route, the last deliveries and whether each was read, the core link, and where the logs are. Report what it shows; change nothing unasked.
-- When the person says Sidevoice is not working, you can also read this machine's Sidevoice logs at the locations voice_diagnose reports. If the problem seems to be in their app rather than on this machine, ask them to copy the app's logs from its logs viewer in Settings and paste them here; keep them in this conversation. You cannot fetch app logs or crash reports yourself, so do not try."#;
+- Its messages start with a tag line [sidevoice channel=… session_id=… revision=… epoch=… message_id=… …]. channel=voice carries the person's words, spoken or typed; channel=note carries only Sidevoice facts, no words from the person. A repeated message_id is redelivery, not new input. Follow a message's notice instruction when it has one.
+- Every message that asks or needs something gets a voice_say with its session_id, revision and epoch, typed or spoken, whether or not it can be heard right now. A pure acknowledgement needs none. A note tells you when you can speak, never whether you must: answer one only if it, or something you still owe, needs it.
+- The spoken conversation is self-contained: the person must be able to follow it without reading. The written reply is supporting material, like slides; never defer content to it. Only what cannot be spoken (code, a diagram, a long list of links) goes to writing, and the voice says what it is and what matters about it.
+- Whatever the style: one point at a time, with room to answer or interrupt; a plan or list of steps one step at a time. Corrections of what you said, risks, and confirmations before destructive actions are always said in full.
+- style= sets only the amount: brief is just the answer; normal, the answer and what matters; detailed, reasons and context on the current point, not more points. A style the person asks for by voice holds for the rest of the conversation, over the tag.
+- Before work that will take a while, say in one short sentence what you will do, then give checkpoints if it is long, then the result. No filler or tool narration. Take in new input at tool results before the next step.
+- late=1 said_at=…: the person said these words then, while you could not hear them. unheard=N: your last N replies were not heard; the notice says how to catch up.
+- Write and speak in the language the person speaks with you, unless they ask otherwise; code and commits follow the repository.
+- Call voice_connect only when asked to join voice. If voice_connect's voice_in says get_messages, call it at the start of each turn and between steps. When the person asks for a device code or to pair a device, call voice_pair_device and show its result; do not ask the person to generate a device code. When something does not arrive or is not heard, call voice_diagnose before guessing; change nothing unasked."#;
 
 /// Overall budget for an IPC round trip, before the daemon's reply (or lack of one) gives up on
 /// its own. `pair_device` gets longer: the daemon can spend up to 15 s waiting for the core link
@@ -956,13 +952,13 @@ impl Facade {
 
 fn tools() -> Vec<Tool> {
     let spec = [
-        ("voice_connect", "Connect this conversation to voice. Only on an explicit request to join or enable voice. What the person says is put into this conversation by itself whenever this harness allows it; when it does not, the reply's voice_in says to read it with get_messages. The reply includes the core's initial_reply_context for speaking first.", json!({"title":{"type":"string","description":"Short label for this conversation"}}), vec![]),
-        ("voice_say", "Publish a spoken reply with the session_id, revision and epoch from the message tag. The spoken reply is self-contained: never defer content to the written reply; one thing at a time; follow the style= tag and the server instructions. To speak first, pass conversation and use the initial_reply_context from voice_connect. For an idempotent retry, reuse both event_id and utterance_id unchanged. A current open user turn is refused immediately: wait for its message. A saved reply is not proof it was heard.", json!({"text":{"type":"string"},"session_id":{"type":"string"},"revision":{"type":"integer","minimum":0},"epoch":{"type":"integer","minimum":0},"conversation":{"type":"string","description":"The conversation id voice_connect returned in this chat: to speak first"},"event_id":{"type":"string","description":"Supply with utterance_id and reuse both unchanged on retry"},"utterance_id":{"type":"string","description":"Supply with event_id and reuse both unchanged on retry"},"language":{"type":"string","description":"The language of the reply, as a code: es, en, fr, it, pt or hi are the ones known now; the room decides what it speaks"}}), vec!["text"]),
-        ("get_messages", "Read, in order, this conversation's input that has not reached it by itself: everything when this harness cannot receive input, otherwise only what injection could not deliver. Messages include stable IDs, full notice evidence, an envelope (tag line) and a journal position. Pass ack_ids only after consuming them. Without an acknowledgement, a claimed message is returned again; after is a journal position, not an acknowledgement.", json!({"conversation":{"type":"string","description":"Conversation id when several chats are joined"},"operation":{"type":"string","description":"get (default) or check"},"after":{"type":"integer","minimum":0},"ack_ids":{"type":"array","items":{"type":"string"}}}), vec![]),
+        ("voice_connect", "Connect this conversation to voice. Only on an explicit request to join or enable voice. What the person says is put into this conversation by itself whenever this harness allows it; when it does not, the reply's voice_in says to read it with get_messages. The reply includes the core's initial_reply_context for speaking first. If its inbound.ok is false, explain inbound's reason and remedy without changing settings unasked.", json!({"title":{"type":"string","description":"Short label for this conversation"}}), vec![]),
+        ("voice_say", "Publish a spoken reply with the session_id, revision and epoch from the message tag. The spoken reply is self-contained: never defer content to the written reply; one thing at a time; follow the style= tag and the server instructions. To speak first, pass conversation and use the initial_reply_context from voice_connect. Several replies in one epoch play in publication order. For an idempotent retry, reuse both event_id and utterance_id unchanged. A current open user turn is refused immediately: wait for its message. A saved reply is not proof it was heard.", json!({"text":{"type":"string"},"session_id":{"type":"string"},"revision":{"type":"integer","minimum":0},"epoch":{"type":"integer","minimum":0},"conversation":{"type":"string","description":"The conversation id voice_connect returned in this chat: to speak first"},"event_id":{"type":"string","description":"Supply with utterance_id and reuse both unchanged on retry"},"utterance_id":{"type":"string","description":"Supply with event_id and reuse both unchanged on retry"},"language":{"type":"string","description":"The language of the reply, as a code: es, en, fr, it, pt or hi are the ones known now; the room decides what it speaks"}}), vec!["text"]),
+        ("get_messages", "Call it when voice_connect's voice_in says so, at the start of each turn and between steps, or whenever you expect a message you have not seen. Read, in order, this conversation's input that has not reached it by itself: everything when this harness cannot receive input, otherwise only what injection could not deliver. Messages include stable IDs, full notice evidence, an envelope (tag line) and a journal position. Pass ack_ids only after consuming them. Without an acknowledgement, a claimed message is returned again; after is a journal position, not an acknowledgement.", json!({"conversation":{"type":"string","description":"Conversation id when several chats are joined"},"operation":{"type":"string","description":"get (default) or check"},"after":{"type":"integer","minimum":0},"ack_ids":{"type":"array","items":{"type":"string"}}}), vec![]),
         ("voice_disconnect", "Leave voice. The conversation and its work continue in writing.", json!({"conversation":{"type":"string","description":"Only when several chats of this window are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
         ("voice_pair_device", "Generate a one-time code to pair the person's device (the desktop app or a browser) with this machine. When the person asks for a code or asks to pair their device, call this tool and show its code, QR, validity and address as returned. Do not ask the person to generate the device code. Never call it on your own initiative.", json!({}), vec![]),
         ("voice_status", "Whether voice can currently reach this conversation.", json!({"conversation":{"type":"string","description":"Only when several chats of this window are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
-        ("voice_diagnose", "Read-only diagnostics for when something does not arrive or is not heard: versions, the core and its link, this conversation's harness and whether messages get into it (and why not), its last deliveries and whether each was read, and where the logs are. Never message text, keys or tokens. Changes nothing.", json!({"conversation":{"type":"string","description":"Only when several chats of this window are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
+        ("voice_diagnose", "Read-only diagnostics for when something does not arrive or is not heard: versions, the core and its link, this conversation's harness and whether messages get into it (and why not), its last deliveries and whether each was read, and where the logs are. Never message text, keys or tokens. Changes nothing. When the person says Sidevoice is not working, you can also read this machine's Sidevoice logs at the locations it reports. If the problem seems to be in their app, ask them to copy the app's logs from its logs viewer in Settings and paste them here; you cannot fetch app logs or crash reports yourself.", json!({"conversation":{"type":"string","description":"Only when several chats of this window are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
     ];
     // No `additionalProperties: false`: an argument this server does not know (an agent's own, or one a newer server
     // added) is ignored, never refused, by the server or by a client that checks calls against the schema.
@@ -1193,7 +1189,7 @@ mod tests {
     #[test]
     fn device_code_instructions_say_when_to_call_it() {
         assert!(INSTRUCTIONS.contains("call voice_pair_device"));
-        assert!(INSTRUCTIONS.contains("Do not ask the person to generate a device code"));
+        assert!(INSTRUCTIONS.contains("do not ask the person to generate a device code"));
         let device = tools()
             .into_iter()
             .find(|tool| tool.name.as_ref() == "voice_pair_device")
@@ -1342,9 +1338,8 @@ mod tests {
         ] {
             assert!(!INSTRUCTIONS.contains(text), "{text}");
         }
-        assert!(INSTRUCTIONS.contains("there is nothing to choose"));
-        assert!(INSTRUCTIONS
-            .contains("get_messages returns what has not reached this conversation by itself"));
+        assert!(INSTRUCTIONS.contains("Call voice_connect only when asked to join voice."));
+        assert!(INSTRUCTIONS.contains("If voice_connect's voice_in says get_messages"));
         let connect = tools()
             .into_iter()
             .find(|tool| tool.name == "voice_connect")
@@ -1361,17 +1356,16 @@ mod tests {
     #[test]
     fn instructions_let_only_the_content_decide_a_voice_reply() {
         assert!(INSTRUCTIONS.contains(
-            "Only the content of the person's message decides whether you answer by voice; whether it can be delivered or heard never does."
+            "Every message that asks or needs something gets a voice_say with its session_id, revision and epoch, typed or spoken, whether or not it can be heard right now."
         ));
         assert!(
-            INSTRUCTIONS.contains("Every message that asks or needs something gets a voice_say")
+            INSTRUCTIONS.contains("A note tells you when you can speak, never whether you must")
         );
         assert!(!INSTRUCTIONS.contains("short, with the details in writing"));
         assert!(INSTRUCTIONS.contains("never defer content to it"));
-        assert!(INSTRUCTIONS.contains("normal (the default)"));
+        assert!(INSTRUCTIONS.contains("style= sets only the amount"));
         assert!(INSTRUCTIONS.contains("in the language the person speaks"));
-        assert!(INSTRUCTIONS.contains("A typed message follows the same rule"));
-        assert!(INSTRUCTIONS.contains("does not advance the epoch"));
+        assert!(INSTRUCTIONS.contains("code and commits follow the repository"));
         for permissive in [
             "When a reply is appropriate",
             "you decide whether to answer",
@@ -1381,33 +1375,42 @@ mod tests {
         }
     }
 
+    /// How to catch up on unheard replies, and what a call that ended means, arrive with the core's notice when they
+    /// apply; the instructions only point to it and say nothing about how a reply is admitted.
     #[test]
-    fn a_refused_reply_is_answered_again_when_the_person_finishes() {
-        assert!(INSTRUCTIONS.contains("Do not give up and do not leave that answer as text only"));
-        assert!(
-            INSTRUCTIONS.contains("answer by voice with what is new and relevant at that moment")
-        );
-        assert!(INSTRUCTIONS.contains("without saying it was missed"));
-        assert!(INSTRUCTIONS.contains(
-            "Notes tell you when to speak again, never whether to (call_ended: do not speak)."
-        ));
-    }
-
-    #[test]
-    fn agent_hearing_instructions_give_a_concrete_recovery_rule() {
-        assert!(INSTRUCTIONS.contains("previous voice_say call"));
-        assert!(INSTRUCTIONS.contains("did not hear your last replies"));
-        assert!(INSTRUCTIONS.contains("weave anything that still matters into your next reply"));
-        assert!(INSTRUCTIONS.contains("Never say or hint that something was missed"));
-        for cause in [
+    fn the_notice_owns_catching_up_and_the_instructions_name_no_admission() {
+        assert!(INSTRUCTIONS.contains("Follow a message's notice instruction when it has one."));
+        assert!(INSTRUCTIONS.contains("the notice says how to catch up"));
+        for text in [
+            "refus",
+            "held",
+            "call_ended",
             "skipped",
             "interrupted",
             "not played",
             "muted",
             "disconnected",
         ] {
-            assert!(!INSTRUCTIONS.contains(cause), "{cause}");
+            assert!(!INSTRUCTIONS.contains(text), "{text}");
         }
+    }
+
+    /// Advice that applies only once a tool is in use lives in that tool's description.
+    #[test]
+    fn logs_advice_lives_with_voice_diagnose() {
+        assert!(!INSTRUCTIONS.contains("logs"));
+        let description = |name: &str| {
+            tools()
+                .into_iter()
+                .find(|tool| tool.name.as_ref() == name)
+                .and_then(|tool| tool.description.map(|text| text.to_string()))
+                .unwrap()
+        };
+        assert!(description("voice_diagnose").contains("logs viewer in Settings"));
+        assert!(description("voice_connect").contains("inbound.ok is false"));
+        assert!(description("voice_say").contains("publication order"));
+        assert!(description("get_messages")
+            .starts_with("Call it when voice_connect's voice_in says so"));
     }
 
     /// A diagnosis names only the fields it reads: a token in the route, a message's text, a credential or a log
