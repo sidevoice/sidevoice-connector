@@ -12,6 +12,39 @@ use sidevoice_connector::platform::fs::{Files, Fs};
 use std::time::Duration;
 use support::*;
 
+/// The pinned core refused a reply published during an open turn until sidevoice-core#270, which holds it instead.
+/// While the pin predates that, the tests of the new behaviour stop at their first such publication; they run for real
+/// at the pin bump, which also deletes this helper and its call sites.
+fn pin_predates_held_replies(published: &Value) -> bool {
+    let old = published["status"] == "rejected" && published["reason"] == "user_speaking";
+    // The release that carries sidevoice-core#270 is the next core minor after the pin at the time of writing (v0.19.0):
+    // v0.20.0. From that pin on the skip must not survive: fail loudly so the bump deletes this helper.
+    let pinned = pinned_core_version();
+    assert!(
+        pinned < semver::Version::new(0, 20, 0),
+        "the core pin is v{pinned}, which includes sidevoice-core#270 (v0.20.0): delete pin_predates_held_replies and its call sites"
+    );
+    if old {
+        eprintln!(
+            "skipped: the pinned core predates sidevoice-core#270 (held replies); remove at the pin bump"
+        );
+    }
+    old
+}
+
+/// The core release in the workspace `sidevoice-platform` tag.
+fn pinned_core_version() -> semver::Version {
+    let manifest: toml::Table =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.toml"))
+            .expect("workspace manifest")
+            .parse()
+            .expect("workspace manifest is toml");
+    let tag = manifest["workspace"]["dependencies"]["sidevoice-platform"]["tag"]
+        .as_str()
+        .expect("sidevoice-platform is pinned by tag");
+    semver::Version::parse(tag.trim_start_matches('v')).expect("the core tag is a version")
+}
+
 fn assistant_history_id(
     profile: &Profile,
     call: &Presentation,
@@ -404,7 +437,7 @@ fn t16_fetch_claim_ack_and_redelivery_use_the_real_core() {
 }
 
 #[test]
-fn t02c_t02d_open_turn_refusal_is_terminal_and_empty_notice_is_pullable() {
+fn t02c_t02d_reply_during_an_open_turn_is_held_and_an_empty_turn_sends_no_note() {
     let Some(core) = core_dir() else { return };
     let profile = Profile::new("turns-refusal");
     let _core = profile.start_core(&core, "turns-refusal-core");
@@ -431,34 +464,24 @@ fn t02c_t02d_open_turn_refusal_is_terminal_and_empty_notice_is_pullable() {
     let args = json!({"text":"Reply during the turn","session_id":call.session,
         "revision":started["revision"],"epoch":started["epoch"],
         "event_id":"refused-event","utterance_id":"refused-utterance"});
-    let refused = mcp.tool("voice_say", args.clone());
-    assert_eq!(refused["status"], "rejected", "{refused}");
-    assert_eq!(refused["reason"], "user_speaking", "{refused}");
-    assert!(refused["instruction"]
-        .as_str()
-        .unwrap()
-        .contains("Wait for their message"));
+    let held = mcp.tool("voice_say", args.clone());
+    if pin_predates_held_replies(&held) {
+        mcp.stop();
+        return;
+    }
+    assert_eq!(held["status"], "published", "{held}");
+    assert!(held.get("reason").is_none(), "{held}");
     let outbox: serde_json::Value =
         serde_json::from_slice(&std::fs::read(profile.data().join("outbox.json")).unwrap())
             .unwrap();
-    assert_eq!(outbox, json!([]), "refusal left queued audio: {outbox}");
+    assert_eq!(outbox, json!([]), "the held reply is published: {outbox}");
     call.report_turn("finished", "open", Some(""));
-    let note = until("empty-turn note in the pull queue", 15, || {
-        let page = mcp.tool("get_messages", json!({}));
-        page["messages"].as_array().and_then(|messages| {
-            messages
-                .iter()
-                .find(|message| message["notice"]["kind"] == "turn_empty")
-                .cloned()
-        })
-    });
-    assert_eq!(note["channel"], "note", "{note}");
-    assert_eq!(note["text"], "", "{note}");
-    let envelope = note["envelope"].as_str().unwrap();
-    assert!(envelope.contains("The person said nothing."), "{envelope}");
-    let after = mcp.tool("voice_say", args);
-    assert_eq!(after["status"], "rejected", "{after}");
-    assert_eq!(after["reason"], "user_speaking", "{after}");
+    // The reply plays on and nothing was withdrawn: the agent is told nothing.
+    std::thread::sleep(Duration::from_secs(3));
+    let page = mcp.tool("get_messages", json!({}));
+    assert_eq!(page["messages"], json!([]), "{page}");
+    let again = mcp.tool("voice_say", args);
+    assert_eq!(again["status"], "published", "{again}");
     let history = core_json(
         &profile.core_endpoint(),
         "GET",
@@ -466,14 +489,13 @@ fn t02c_t02d_open_turn_refusal_is_terminal_and_empty_notice_is_pullable() {
         None,
         Some(&call.token),
     );
-    assert!(
-        history["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["role"] != "assistant"),
-        "refused speech created a reply bubble: {history}"
-    );
+    let replies = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["role"] == "assistant")
+        .count();
+    assert_eq!(replies, 1, "one reply bubble, not duplicated: {history}");
     mcp.stop();
 }
 
@@ -1074,7 +1096,7 @@ fn t06d_real_return_notice_is_delivered_once_in_push_and_pull() {
 }
 
 #[test]
-fn t02c_t02d_refusal_reaches_the_caller_and_words_or_empty_input_in_both_modes() {
+fn t02c_t02d_held_reply_meets_words_or_empty_input_in_both_modes() {
     let Some(core) = core_dir() else { return };
     for mode in ["push", "pull"] {
         for (suffix, words) in [("words", Some("Person's words")), ("empty", None)] {
@@ -1107,44 +1129,50 @@ fn t02c_t02d_refusal_reaches_the_caller_and_words_or_empty_input_in_both_modes()
             );
             call.report_turn("started", "open", None);
             let started = call.turn_started("open");
-            let refused = mcp.tool(
+            let held = mcp.tool(
                 "voice_say",
                 json!({"text":"During open turn",
                 "session_id":call.session,"revision":started["revision"],"epoch":started["epoch"],
-                "event_id":"refused-event","utterance_id":"refused-utterance"}),
+                "event_id":"held-event","utterance_id":"held-utterance"}),
             );
-            assert_eq!(refused["status"], "rejected", "{refused}");
-            assert_eq!(refused["reason"], "user_speaking", "{refused}");
-            assert!(refused["instruction"].as_str().unwrap().contains("Wait"));
+            if pin_predates_held_replies(&held) {
+                mcp.stop();
+                continue;
+            }
+            assert_eq!(held["status"], "published", "{held}");
             call.report_turn("finished", "open", words);
-            let message = if mode == "push" {
-                receiver
-                    .bodies
-                    .recv_timeout(Duration::from_secs(15))
-                    .unwrap()
-            } else {
-                until("refusal outcome pulled", 15, || {
-                    let page = mcp.tool("get_messages", json!({}));
-                    page["messages"]
-                        .as_array()
-                        .and_then(|items| items.first().cloned())
-                })
-            };
             if let Some(words) = words {
+                let message = if mode == "push" {
+                    receiver
+                        .bodies
+                        .recv_timeout(Duration::from_secs(15))
+                        .unwrap()
+                } else {
+                    until("the person's words pulled", 15, || {
+                        let page = mcp.tool("get_messages", json!({}));
+                        page["messages"]
+                            .as_array()
+                            .and_then(|items| items.first().cloned())
+                    })
+                };
                 assert_eq!(message["text"], words, "{message}");
                 assert_eq!(message["channel"], "voice", "{message}");
+                assert_eq!(
+                    message["unheard"]["count"], 1,
+                    "the held reply was withdrawn by the words: {message}"
+                );
+            } else if mode == "push" {
                 assert!(
-                    message["envelope"]
-                        .as_str()
-                        .unwrap()
-                        .contains("See the Sidevoice instructions. Voice: self-contained, one point at a time."),
-                    "{message}"
+                    receiver
+                        .bodies
+                        .recv_timeout(Duration::from_secs(3))
+                        .is_err(),
+                    "a held reply that plays on sends the agent nothing"
                 );
             } else {
-                assert_eq!(message["text"], "", "{message}");
-                assert_eq!(message["notice"]["kind"], "turn_empty", "{message}");
-                let envelope = message["envelope"].as_str().unwrap();
-                assert!(envelope.contains("Resend what you meant"), "{envelope}");
+                std::thread::sleep(Duration::from_secs(3));
+                let page = mcp.tool("get_messages", json!({}));
+                assert_eq!(page["messages"], json!([]), "{page}");
             }
             let history = core_json(
                 &profile.core_endpoint(),
@@ -1153,14 +1181,13 @@ fn t02c_t02d_refusal_reaches_the_caller_and_words_or_empty_input_in_both_modes()
                 None,
                 Some(&call.token),
             );
-            assert!(
-                history["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|row| row["role"] != "assistant"),
-                "{history}"
-            );
+            let replies = history["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["role"] == "assistant")
+                .count();
+            assert_eq!(replies, 1, "{history}");
             mcp.stop();
         }
     }
@@ -1440,7 +1467,7 @@ fn t16_failed_injection_and_pull_expose_identical_real_notice_fields() {
 }
 
 #[test]
-fn t02c_t02d_backlogged_other_conversation_cannot_hide_real_core_refusal() {
+fn t02c_t02d_backlogged_other_conversation_does_not_disturb_a_held_reply() {
     let Some(core) = core_dir() else { return };
     for (suffix, words) in [("words", Some("New request")), ("empty", None)] {
         let label = format!("backlog-{suffix}");
@@ -1469,26 +1496,30 @@ fn t02c_t02d_backlogged_other_conversation_cannot_hide_real_core_refusal() {
         );
         call.report_turn("started", "open", None);
         let started = call.turn_started("open");
-        let refused = mcp.tool(
+        let held = mcp.tool(
             "voice_say",
-            json!({"text":"Refuse now",
+            json!({"text":"Held now",
             "session_id":call.session,"revision":started["revision"],"epoch":started["epoch"],
             "event_id":"new-event","utterance_id":"new-utterance"}),
         );
-        assert_eq!(refused["status"], "rejected", "{refused}");
-        assert_eq!(refused["reason"], "user_speaking", "{refused}");
-        assert!(refused["instruction"].as_str().unwrap().contains("Wait"));
+        if pin_predates_held_replies(&held) {
+            mcp.stop();
+            continue;
+        }
+        assert_eq!(held["status"], "published", "{held}");
         call.report_turn("finished", "open", words);
-        let message = until("backlogged refusal outcome", 15, || {
-            let page = mcp.tool("get_messages", json!({}));
-            page["messages"]
-                .as_array()
-                .and_then(|items| items.first().cloned())
-        });
         if let Some(words) = words {
+            let message = until("backlogged words outcome", 15, || {
+                let page = mcp.tool("get_messages", json!({}));
+                page["messages"]
+                    .as_array()
+                    .and_then(|items| items.first().cloned())
+            });
             assert_eq!(message["text"], words, "{message}");
         } else {
-            assert_eq!(message["notice"]["kind"], "turn_empty", "{message}");
+            std::thread::sleep(Duration::from_secs(3));
+            let page = mcp.tool("get_messages", json!({}));
+            assert_eq!(page["messages"], json!([]), "{page}");
         }
         let retained: Value =
             serde_json::from_slice(&std::fs::read(&outbox_path).unwrap()).unwrap();
@@ -1596,4 +1627,251 @@ fn t07_t16_detachable_pull_claim_reaches_the_next_real_ipc_owner() {
     );
     assert_eq!(acknowledged["acknowledged"], 1, "{acknowledged}");
     assert_eq!(acknowledged["count"], 0, "{acknowledged}");
+}
+
+#[test]
+fn a_conversation_rejoins_by_itself_when_its_mcp_server_starts_again_until_it_leaves() {
+    let Some(core) = core_dir() else { return };
+    let profile = Profile::new("rejoin");
+    let _core = profile.start_core(&core, "rejoin-core");
+    let _connector = profile.start_connector();
+    profile.wait_linked("rejoin-core");
+    let thread = "rejoin-thread";
+    let start = |label: &str| {
+        let mut command = profile.connector(&["mcp"]);
+        command.env("SIDEVOICE_THREAD", thread);
+        let mut mcp = Mcp::start(command);
+        mcp.initialize(label);
+        mcp
+    };
+    let records =
+        || std::fs::read_dir(profile.data().join("rejoin")).map_or(0, |entries| entries.count());
+
+    let mut mcp = start("rejoin-first");
+    mcp.tool("voice_connect", json!({}));
+    assert_eq!(records(), 1);
+    mcp.stop();
+
+    // A new server for the same conversation joins without voice_connect.
+    let mut mcp = start("rejoin-second");
+    let status = until("the conversation rejoined by itself", 15, || {
+        let status = mcp.tool("voice_status", json!({}));
+        (status["joined"] == true).then_some(status)
+    });
+    assert_eq!(status["conversation"], thread, "{status}");
+
+    // Leaving removes the record: the next server does not rejoin.
+    mcp.tool("voice_disconnect", json!({}));
+    assert_eq!(records(), 0);
+    mcp.stop();
+    let mut mcp = start("rejoin-third");
+    let status = mcp.tool("voice_status", json!({}));
+    assert_ne!(status["joined"], true, "{status}");
+    mcp.stop();
+}
+
+/// A conversation the person closes while no MCP server of its agent runs (so the connector holds no binding the core
+/// could tell) stays closed when the agent's session starts again: the rejoin is a resume the core refuses, and its
+/// record goes.
+#[test]
+fn a_conversation_closed_while_its_agent_is_away_does_not_rejoin_by_itself() {
+    let Some(core) = core_dir() else { return };
+    let profile = Profile::new("rejoinclosed");
+    let _core = profile.start_core(&core, "rejoin-closed-core");
+    let _connector = profile.start_connector();
+    profile.wait_linked("rejoin-closed-core");
+    let call = Presentation::open(&profile.core_endpoint());
+    let thread = "rejoin-closed-thread";
+    let start = |label: &str| {
+        let mut command = profile.connector(&["mcp"]);
+        command.env("SIDEVOICE_THREAD", thread);
+        let mut mcp = Mcp::start(command);
+        mcp.initialize(label);
+        mcp
+    };
+    let records =
+        || std::fs::read_dir(profile.data().join("rejoin")).map_or(0, |entries| entries.count());
+    let participants = || {
+        core_json(
+            &profile.core_endpoint(),
+            "GET",
+            "/api/presentation/participants",
+            None,
+            Some(&call.token),
+        )
+    };
+
+    let mut mcp = start("rejoin-closed-first");
+    mcp.tool("voice_connect", json!({"title":"Closed while away"}));
+    assert_eq!(records(), 1);
+    mcp.stop();
+    until("the connector let go of the binding", 15, || {
+        (participants()["participants"].as_array()?.is_empty()).then_some(())
+    });
+
+    // The person closes it in the app while nothing of the agent runs.
+    core_json(
+        &profile.core_endpoint(),
+        "POST",
+        "/api/presentation/close",
+        Some(&json!({"thread_id": thread})),
+        Some(&call.token),
+    );
+
+    let mut mcp = start("rejoin-closed-second");
+    until("the refused rejoin removed the record", 15, || {
+        (records() == 0).then_some(())
+    });
+    let status = mcp.tool("voice_status", json!({}));
+    assert_ne!(status["joined"], true, "{status}");
+    let view = participants();
+    assert!(
+        view["participants"].as_array().unwrap().is_empty(),
+        "{view}"
+    );
+    assert!(
+        view["closed_threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == thread),
+        "{view}"
+    );
+    mcp.stop();
+
+    // Nothing comes back on a later start either.
+    let mut mcp = start("rejoin-closed-third");
+    std::thread::sleep(Duration::from_secs(2));
+    let status = mcp.tool("voice_status", json!({}));
+    assert_ne!(status["joined"], true, "{status}");
+    assert!(participants()["participants"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    mcp.stop();
+}
+
+/// A conversation one device removed while its agent was away rejoins for the devices that still show it, and stays
+/// removed from that device: the rejoin is a resume, not the agent connecting anew (which would bring it back to all).
+#[test]
+fn a_rejoin_keeps_a_conversation_removed_from_a_device() {
+    let Some(core) = core_dir() else { return };
+    let profile = Profile::new("rejoinremoved");
+    let _core = profile.start_core(&core, "rejoin-removed-core");
+    let _connector = profile.start_connector();
+    profile.wait_linked("rejoin-removed-core");
+    let removing = Presentation::open(&profile.core_endpoint());
+    let keeping = Presentation::open_second(&profile);
+    let thread = "rejoin-removed-thread";
+    let start = |label: &str| {
+        let mut command = profile.connector(&["mcp"]);
+        command.env("SIDEVOICE_THREAD", thread);
+        let mut mcp = Mcp::start(command);
+        mcp.initialize(label);
+        mcp
+    };
+    let shows = |device: &Presentation| {
+        core_json(
+            &profile.core_endpoint(),
+            "GET",
+            "/api/presentation/participants",
+            None,
+            Some(&device.token),
+        )["participants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["thread_id"] == thread)
+    };
+
+    let mut mcp = start("rejoin-removed-first");
+    mcp.tool("voice_connect", json!({"title":"Removed from one device"}));
+    until("both devices show the conversation", 15, || {
+        (shows(&removing) && shows(&keeping)).then_some(())
+    });
+    mcp.stop();
+    until("the connector let go of the binding", 15, || {
+        (!shows(&keeping)).then_some(())
+    });
+
+    let removed = core_json(
+        &profile.core_endpoint(),
+        "POST",
+        "/api/presentation/remove",
+        Some(&json!({"thread_id": thread})),
+        Some(&removing.token),
+    );
+    assert_eq!(removed["closed"], false, "{removed}");
+
+    let mut mcp = start("rejoin-removed-second");
+    until("the conversation rejoined by itself", 15, || {
+        let status = mcp.tool("voice_status", json!({}));
+        (status["joined"] == true).then_some(())
+    });
+    until("the keeping device shows it again", 15, || {
+        shows(&keeping).then_some(())
+    });
+    assert!(!shows(&removing), "the removing device shows it again");
+    mcp.stop();
+}
+
+/// The pod restarts: the core comes back without what it knew (no binding of the old id, no conversation) and so does
+/// the connector. The agent's MCP server starts again: the core does not know the recorded binding, so the rejoin is
+/// the conversation joining anew, and its record carries the new binding id.
+#[test]
+fn a_conversation_rejoins_after_the_core_lost_its_state_and_records_the_new_binding() {
+    let Some(core) = core_dir() else { return };
+    let profile = Profile::new("rejoinlost");
+    let mut core_process = profile.start_core(&core, "rejoin-lost-core-1");
+    let mut connector = profile.start_connector();
+    profile.wait_linked("rejoin-lost-core-1");
+    let thread = "rejoin-lost-thread";
+    let start = |label: &str| {
+        let mut command = profile.connector(&["mcp"]);
+        command.env("SIDEVOICE_THREAD", thread);
+        let mut mcp = Mcp::start(command);
+        mcp.initialize(label);
+        mcp
+    };
+    let recorded = || {
+        let dir = profile.data().join("rejoin");
+        let entry = std::fs::read_dir(dir).ok()?.flatten().next()?;
+        read_json(&entry.path())
+    };
+
+    let mut mcp = start("rejoin-lost-first");
+    mcp.tool("voice_connect", json!({"title":"Across a restart"}));
+    let old = recorded().expect("the join left a record")["binding_id"]
+        .as_str()
+        .expect("a core binding id")
+        .to_owned();
+    mcp.stop();
+    connector.stop();
+    core_process.stop();
+
+    // The core's disk is gone (a new pod): everything it kept is removed, the connector's own state stays.
+    for entry in std::fs::read_dir(profile.core_data()).unwrap().flatten() {
+        let path = entry.path();
+        let _ = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+    }
+    let _core_process = profile.start_core(&core, "rejoin-lost-core-2");
+    let _connector = profile.start_connector();
+    profile.wait_linked("rejoin-lost-core-2");
+
+    let mut mcp = start("rejoin-lost-second");
+    let status = until("the conversation rejoined by itself", 30, || {
+        let status = mcp.tool("voice_status", json!({}));
+        (status["joined"] == true).then_some(status)
+    });
+    assert_eq!(status["conversation"], thread, "{status}");
+    let new = until("the record carries the new binding id", 30, || {
+        let id = recorded()?["binding_id"].as_str()?.to_owned();
+        (id != old).then_some(id)
+    });
+    assert!(!new.starts_with("local-"), "{new}");
+    mcp.stop();
 }

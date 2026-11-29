@@ -18,6 +18,7 @@ pub mod install;
 mod link;
 mod link_error;
 mod lock;
+pub mod log_reader;
 pub mod log_safe;
 pub mod logfile;
 pub mod mcp;
@@ -26,6 +27,7 @@ pub mod pairing;
 pub mod platform;
 pub mod private_dir;
 pub mod profile;
+mod rejoin;
 pub mod service;
 pub mod step;
 #[cfg(test)]
