@@ -73,6 +73,8 @@ pub struct Daemon {
     activity_generation: AtomicU64,
     managed: bool,
     shutdown: watch::Sender<bool>,
+    /// Set when the daemon stopped because its state or guard file could not be written: the run then ends in failure.
+    storage_failed: AtomicBool,
     closed_by_client: Mutex<HashMap<String, String>>,
     /// Voluntary agent exits waiting to be replayed to Core after a transport or Core restart.
     left_by_agent: Mutex<HashMap<String, Value>>,
@@ -167,6 +169,7 @@ impl Daemon {
             activity_generation: AtomicU64::new(0),
             managed,
             shutdown,
+            storage_failed: AtomicBool::new(false),
             closed_by_client: Mutex::new(closed_by_client),
             left_by_agent: Mutex::new(left_by_agent),
             latest_closed: Mutex::new(None),
@@ -387,7 +390,7 @@ impl Daemon {
         }
         if let Err(error) = self.arm_conversation_guard() {
             self.mark_state_write_failed();
-            let _ = self.shutdown.send(true);
+            self.fail_storage();
             return Err(error);
         }
         self.bindings.lock().await.remove(&binding.client_ref);
@@ -404,6 +407,19 @@ impl Daemon {
         // agent's own leave keeps it: the core still holds that conversation's messages if it joins again.
         self.forget_delivered(&binding.thread).await;
         Ok(())
+    }
+
+    /// The core refused to renew `binding` because its conversation was closed while this daemon did not hold it (the
+    /// person closed or removed it, or it expired): it is closed here too, so it stays closed, and the register is
+    /// refused as for any closed conversation.
+    async fn close_refused_resume(&self, binding: &Arc<Binding>) -> anyhow::Error {
+        if let Err(error) = self
+            .close_binding_from_client(binding, "binding_closed")
+            .await
+        {
+            return error;
+        }
+        anyhow::anyhow!("CLOSED_BY_CLIENT:binding_closed:{}", binding.client_ref)
     }
 
     /// A new Core confirms a leave only after persisting it. An older Core returns no confirmation, so the
@@ -488,8 +504,15 @@ impl Daemon {
                 error.type = ConnectorError::of(&error, ConnectorError::ConversationGuardFailed),
                 "the emergency conversation guard failed; the connector is shutting down"
             );
-            let _ = self.shutdown.send(true);
+            self.fail_storage();
         }
+    }
+
+    /// Stops the daemon for a state or guard file it cannot write; `run` then ends in failure, so that the manager
+    /// starts it again (within its budget) rather than leaving it down.
+    fn fail_storage(&self) {
+        self.storage_failed.store(true, Ordering::Release);
+        let _ = self.shutdown.send(true);
     }
 
     async fn persist_conversation_state(&self) -> bool {
@@ -958,6 +981,13 @@ impl Daemon {
             | "agents.check" => self.host_agents.handle(method, params.clone()).await,
             "connector.error" => json!({}),
             "node.status" => self.node_status().await,
+            "logs.read" => {
+                let files = crate::log_reader::files(&self.profile.data);
+                let params = params.clone();
+                tokio::task::spawn_blocking(move || crate::log_reader::answer(&files, &params))
+                    .await
+                    .unwrap_or_else(|_| json!({"error":{"key":"logs.unreadable"}}))
+            }
             _ => json!({"error":{"key":"connector.unknown-method"}}),
         }
     }
@@ -1212,6 +1242,15 @@ impl Daemon {
                     .filter(|url| !url.is_empty())
                     .map(str::to_owned);
                 let detachable = params.get("detachable") == Some(&json!(true));
+                // A resume names the core binding it renews, also one this daemon no longer holds (its façade went
+                // away and the agent's session started again): the core then refuses it when the conversation was
+                // closed or removed meanwhile, instead of taking it as the agent connecting anew.
+                let resumed_id = present(&params, "binding_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| {
+                        resume && !id.is_empty() && id.len() <= 200 && !id.starts_with("local-")
+                    })
+                    .map(str::to_owned);
                 let _state_transaction = self.conversation_state_serial.lock().await;
                 self.check_registration_allowed(&client_ref, resume).await?;
                 let existing = { self.bindings.lock().await.get(&client_ref).cloned() };
@@ -1222,9 +1261,15 @@ impl Daemon {
                     } else if previous_owner != owner {
                         bail!("binding belongs to another façade");
                     }
-                    let registered = self.register_core(&existing).await?;
-                    let binding_id = existing.id.lock().await.clone();
+                    let registered = self.register_core(&existing).await;
                     drop(_state_transaction);
+                    let registered = match registered {
+                        Err(error) if error.to_string() == "CORE_BINDING_CLOSED" => {
+                            return Err(self.close_refused_resume(&existing).await);
+                        }
+                        other => other?,
+                    };
+                    let binding_id = existing.id.lock().await.clone();
                     let mut answer = json!({"binding_id":binding_id,"thread":thread,"connected":self.link.connected().await,
                         "epoch":registered.get("epoch"),"initial_reply_context":registered.get("initial_reply_context")});
                     joined_way_in(&mut answer, &existing.state.lock().await.inbound);
@@ -1254,7 +1299,9 @@ impl Daemon {
                     state: Mutex::new(state),
                     detachable,
                     owner: AtomicU64::new(owner),
-                    id: Mutex::new(format!("local-{}", uuid::Uuid::new_v4())),
+                    id: Mutex::new(
+                        resumed_id.unwrap_or_else(|| format!("local-{}", uuid::Uuid::new_v4())),
+                    ),
                     serial: Mutex::new(()),
                     publication: Mutex::new(()),
                     turns: Mutex::new(HashMap::new()),
@@ -1272,9 +1319,15 @@ impl Daemon {
                     } else if previous_owner != owner {
                         bail!("binding belongs to another façade");
                     }
-                    let registered = self.register_core(&existing).await?;
-                    let binding_id = existing.id.lock().await.clone();
+                    let registered = self.register_core(&existing).await;
                     drop(_state_transaction);
+                    let registered = match registered {
+                        Err(error) if error.to_string() == "CORE_BINDING_CLOSED" => {
+                            return Err(self.close_refused_resume(&existing).await);
+                        }
+                        other => other?,
+                    };
+                    let binding_id = existing.id.lock().await.clone();
                     let mut answer = json!({"binding_id":binding_id,"thread":thread,
                         "connected":self.link.connected().await,
                         "epoch":registered.get("epoch"),"initial_reply_context":registered.get("initial_reply_context")});
@@ -1317,7 +1370,12 @@ impl Daemon {
                     bail!("explicit join could not be saved");
                 }
                 drop(_state_transaction);
-                let result = self.register_core(&binding).await;
+                let result = match self.register_core(&binding).await {
+                    Err(error) if error.to_string() == "CORE_BINDING_CLOSED" => {
+                        return Err(self.close_refused_resume(&binding).await);
+                    }
+                    other => other,
+                };
                 let id = binding.id.lock().await.clone();
                 if result.is_ok() {
                     self.request_replay();
@@ -2330,5 +2388,33 @@ mod tests {
             ["one"],
             "m-1 was handed over; m-2 was already"
         );
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_cannot_write_its_guard_stops_and_asks_to_exit_in_failure() {
+        let scratch = crate::test_support::temp_dir("guard-failure");
+        let profile = Profile::for_test(scratch.path(), &crate::adapters::Registry::homes());
+        let (replay_tx, _rx) = tokio::sync::mpsc::channel(1);
+        let (shutdown, stop) = tokio::sync::watch::channel(false);
+        let daemon = Daemon::new(
+            profile,
+            crate::link::Link::new(),
+            replay_tx,
+            Registry::new(Vec::new()),
+            false,
+            shutdown,
+        )
+        .unwrap();
+        assert!(!daemon.storage_failed.load(Ordering::Acquire));
+        // A guard that cannot be written: its lock is poisoned.
+        let poisoner = daemon.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = poisoner.conversation_guard.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        daemon.mark_state_write_failed();
+        assert!(daemon.storage_failed.load(Ordering::Acquire));
+        assert!(*stop.borrow(), "the daemon is told to stop");
     }
 }
