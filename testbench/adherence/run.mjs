@@ -2,35 +2,41 @@
 // Plays the scripted conversations against the real MCP instructions and tool schemas (stub-mcp.mjs) through the
 // `claude` CLI in headless mode, one process per conversation, and keeps each run as JSON in <out>/raw.
 //   node run.mjs --out DIR [--models a,b] [--styles brief,normal,detailed] [--variants pointer,reinforced]
-//                [--scripts a,b,c,d,e] [--parallel 3]
+//                [--scripts a,b,c,d,e] [--parallel 3] [--spec path/to/mcp.rs: other instructions; default connector/src/mcp.rs]
 // Runs that already have a raw file are skipped, so an interrupted matrix resumes.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { notes, scripts, variants } from "./scripts.mjs";
+import { NOTICES, notes, scripts, variants } from "./scripts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const MODELS = { haiku: "claude-haiku-5-5", sonnet: "claude-sonnet-5-5", opus: "claude-opus-5-5" };
 const SYSTEM = `You are a coding assistant working in the person's repository. Your final text is the written reply, shown on screen.\n\n${notes}`;
 
+/** The message as the connector renders it (connector/src/adapters.rs `envelope`): the tag line (style= only on the
+ *  person's messages), the words, the core's notice with its instruction, the closing line. */
 export function envelope(turn, n, style, variant, lastSay) {
   const t = typeof turn === "string" ? { text: turn } : turn;
   const channel = t.note ? "note" : "voice";
-  let tag = `[sidevoice channel=${channel} session_id=s1 revision=${n} epoch=${n} message_id=${channel === "note" ? "note:" : "m-"}${n} style=${style}`;
+  let tag = `[sidevoice channel=${channel} session_id=s1 revision=${n} epoch=${n} message_id=${channel === "note" ? "note:" : "m-"}${n}`;
+  if (channel === "voice") tag += ` style=${style}`;
   if (t.unheard) {
     const from = (lastSay ?? "").split(/\s+/).slice(0, 6).join(" ");
     tag += ` unheard=${t.unheard} unheard_from=${JSON.stringify(from + "…")}`;
   }
   tag += "]";
-  return [tag, ...(t.note ? [] : [t.text]), variants[variant]].join("\n\n");
+  const kind = t.note ? t.note : t.unheard ? "reply_not_heard" : null;
+  // serde_json without preserve_order prints keys sorted; a voice message's notice has no related_message_id.
+  const notice = kind && (t.note ? { instruction: NOTICES[kind], kind, related_message_id: null } : { instruction: NOTICES[kind], kind });
+  return [tag, ...(t.note ? [] : [t.text]), ...(notice ? [`Notice: ${JSON.stringify(notice)}\n${notice.instruction}`] : []), variants[variant]].join("\n\n");
 }
 
-function conversation({ model, script, style, variant }) {
+function conversation({ model, script, style, variant, spec }) {
   const cwd = mkdtempSync(join(tmpdir(), "adherence-"));
   const mcp = join(cwd, "mcp.json");
-  writeFileSync(mcp, JSON.stringify({ mcpServers: { sidevoice: { command: "node", args: [join(here, "stub-mcp.mjs")] } } }));
+  writeFileSync(mcp, JSON.stringify({ mcpServers: { sidevoice: { command: "node", args: [join(here, "stub-mcp.mjs")], ...(spec ? { env: { ADHERENCE_SPEC: spec } } : {}) } } }));
   const child = spawn("claude", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
     "--model", MODELS[model], "--system-prompt", SYSTEM, "--tools", "", "--mcp-config", mcp, "--strict-mcp-config",
     "--permission-mode", "bypassPermissions", "--no-session-persistence", "--setting-sources", ""],
@@ -90,7 +96,7 @@ export async function play(run) {
       usage.cache_read += u.cache_read_input_tokens ?? 0; usage.cache_write += u.cache_creation_input_tokens ?? 0;
     }
     const t = typeof spec === "string" ? { text: spec } : spec;
-    turns.push({ n: i + 1, user, note: !!t.note, speak: t.speak ?? true, ask: t.ask, unheard: t.unheard, actions: acts, failed: !res || res.is_error });
+    turns.push({ n: i + 1, user, note: !!t.note, notice: t.note || (t.unheard ? "reply_not_heard" : undefined), speak: t.speak ?? true, ask: t.ask, unheard: t.unheard, actions: acts, failed: !res || res.is_error });
     if (!res) break;
   }
   c.close();
@@ -108,7 +114,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       for (const variant of list("variants", "pointer,reinforced"))
         for (const script of list("scripts", "a,b,c,d,e")) {
           const file = join(out, "raw", `${model}__${style}__${variant}__${script}.json`);
-          if (!existsSync(file)) jobs.push({ file, run: { model, style, variant, script } });
+          if (!existsSync(file)) jobs.push({ file, run: { model, style, variant, script, spec: arg("spec") } });
         }
   let next = 0, done = 0;
   await Promise.all(Array.from({ length: Number(arg("parallel", 3)) }, async () => {

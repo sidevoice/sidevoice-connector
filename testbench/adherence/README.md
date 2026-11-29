@@ -10,3 +10,8 @@ variant. Needs `claude` logged in and Node 20+. No API key is used; runs spend t
     node report.mjs --out target/adherence   # measurable signals + Opus judge (cached), table.md and transcripts
 
 Signals are advisory, not a gate. Variants: `pointer` (the envelope as shipped) and `reinforced` (plus one sentence).
+
+Notes and unheard messages carry the core's notice and its instruction exactly as the core sends them
+(`NOTICES` in `scripts.mjs`), and only the person's messages carry `style=`, as in the real envelope. The judge also
+scores catch-up (CU) after unheard replies and the call ending; `missed-hints` counts spoken replies that say or hint
+something was missed. `run.mjs --spec path/to/mcp.rs` plays other instructions and tool descriptions.

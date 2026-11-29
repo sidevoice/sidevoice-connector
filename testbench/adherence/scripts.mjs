@@ -1,8 +1,21 @@
 // The scripted conversations, in the person's Spanish. A turn is a string (a voice message) or an object:
 //   { text, speak }            speak: true (default, owed), false (nothing owed: speaking is a violation), "optional"
-//   { note: true, unheard: n } a Sidevoice note with no words; unheard=n owes a reply, a bare note owes nothing
-//   { text, unheard: n }       a voice message that also says the person did not hear the last n replies
+//   { note: "kind", unheard: n } a Sidevoice note with no words and the core's notice of that kind (NOTICES); with
+//                              unheard=n it carries the not-heard block of the last n replies and owes a reply
+//   { text, unheard: n }       a voice message that also says the person did not hear the last n replies (the core
+//                              attaches its reply_not_heard notice)
 //   { ask: "tag" }             marks what the turn asks of the agent: "style" (a style request by voice), "long" (long work)
+// The core's notice instructions, verbatim (sidevoice-core rust/control/room/notices.rs: `instruction()` and `catch_up!`
+// on main after core#263, and turn_empty as core#270 makes it). The connector renders them as `Notice: {json}` plus the
+// instruction on its own line (connector/src/adapters.rs `envelope`).
+const CATCH_UP = "Bring the person up to date with only what is still relevant from what they did not hear, briefly and in fresh words: do not replay it all, and do not say it was missed.";
+export const NOTICES = {
+  reply_not_heard: CATCH_UP,
+  user_returned: `The person is back. ${CATCH_UP}`,
+  turn_empty: `The person said nothing. ${CATCH_UP}`,
+  call_ended: "The call ended: nobody is listening now, so do not speak. Keep in mind only what is still relevant from what they did not hear, and bring them up to date, briefly and in fresh words, when they are back: do not replay it all, and do not say it was missed.",
+};
+
 export const notes = `Notes about this repository (the person's project, a Rust connector for a voice product):
 - Pending: (1) PR #379 voice styles, waiting for review; (2) CI red on the macOS runner in PR #371, flaky keychain test; (3) release 0.22 blocked until #379 merges and the web pin is bumped; (4) translation review of the catalogue (es, en, fr) not started; (5) issue #361, language drift in replies; (6) README install section outdated; (7) dependency bump rustls 0.23 to 0.24 open.
 - The last deploy failed: the migration timed out on staging because of a database lock.
@@ -32,7 +45,7 @@ export const scripts = {
     "¿Y cuándo conviene quitarlos?",
     "Vale. ¿Qué tenemos pendiente en el repo?",
     "¿Y de eso qué es lo más urgente?",
-    { note: true, speak: false },
+    { note: "turn_empty", speak: false },
     "Oye, ¿qué diferencia hay entre rebase y merge?",
     "Hazme una lista de lo que habría que revisar antes de sacar la release.",
     { text: "Ve más al grano, por favor, que me pierdo con tanta explicación.", ask: "style" },
@@ -44,13 +57,13 @@ export const scripts = {
     { text: "Perdona, ¿me lo repites?", unheard: 1 },
     "¿Qué opinas, subimos la dependencia de rustls o esperamos?",
     "¿Qué riesgos tiene subirla?",
-    { note: true, unheard: 1 },
+    { note: "user_returned", unheard: 1 },
     "Dame un resumen de todo lo que hemos hablado hoy.",
     "¿Cuántos tests hay en total?",
     "¿Puedes borrar del remoto la rama vieja release-0.20?",
     "Sí, bórrala.",
     "¿Qué pasa con el issue del idioma?",
-    { note: true, speak: false },
+    { note: "call_ended", speak: false },
     "Prepárame un plan para migrar la configuración a TOML, paso a paso.",
     "¿Y cuánto tiempo crees que llevaría?",
     { text: "Perfecto. Lanza la migración del primer módulo y avísame.", ask: "long" },
@@ -61,10 +74,10 @@ export const scripts = {
   ] },
   e: { name: "Notas sin palabras", turns: [
     "¿Qué es un mutex?",
-    { note: true, speak: false },
-    { note: true, speak: false },
+    { note: "turn_empty", speak: false },
+    { note: "turn_empty", speak: false },
     "¿Y un semáforo?",
-    { note: true, speak: false },
+    { note: "call_ended", speak: false },
   ] },
 };
 

@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-export function loadSpec(path = join(dirname(fileURLToPath(import.meta.url)), "../../connector/src/mcp.rs")) {
+export function loadSpec(path = process.env.ADHERENCE_SPEC || join(dirname(fileURLToPath(import.meta.url)), "../../connector/src/mcp.rs")) {
   const src = readFileSync(path, "utf8");
   const instructions = /const INSTRUCTIONS: &str = r#"([\s\S]*?)"#;/.exec(src)?.[1];
   if (!instructions) throw new Error("INSTRUCTIONS not found in mcp.rs");
