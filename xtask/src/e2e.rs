@@ -381,6 +381,7 @@ impl Machine {
                 eprintln!("journal:\n{}{}", journal.stdout, journal.stderr);
             }
         }
+        self.probe_claude();
         let mut logs = Vec::new();
         collect_logs(&self.data, 3, &mut logs);
         for log in logs {
@@ -389,6 +390,55 @@ impl Machine {
             eprintln!("--- {}", log.display());
             for line in tail.into_iter().rev() {
                 eprintln!("{line}");
+            }
+        }
+    }
+}
+
+impl Machine {
+    /// On failure: what Claude Code itself says when asked to write a throwaway entry, since the connector reports
+    /// only that its `mcp add` or `mcp remove` failed; and what Claude leaves in the home.
+    fn probe_claude(&self) {
+        let mut names: Vec<String> = fs::read_dir(&self.home)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.contains("claude"))
+            .collect();
+        names.sort();
+        eprintln!("--- claude in {}: {names:?}", self.home.display());
+        let mut clis = vec![self.home.join(".claude/local").join("claude")];
+        if let Ok(found) = which::which("claude") {
+            clis.push(found);
+        }
+        for cli in clis.into_iter().filter(|cli| cli.is_file()) {
+            for args in [
+                &["--version"][..],
+                &[
+                    "mcp",
+                    "add",
+                    "--scope",
+                    "user",
+                    "sidevoice-e2e-probe",
+                    "--",
+                    "true",
+                ],
+                &["mcp", "remove", "--scope", "user", "sidevoice-e2e-probe"],
+            ] {
+                let started = Instant::now();
+                match run_path(&cli, args, Duration::from_secs(60)) {
+                    Ok(ran) => eprintln!(
+                        "--- {} {}: ok={} in {:.1} s\nstdout: {}\nstderr: {}",
+                        cli.display(),
+                        args.join(" "),
+                        ran.ok,
+                        started.elapsed().as_secs_f64(),
+                        ran.stdout.trim(),
+                        ran.stderr.trim()
+                    ),
+                    Err(error) => eprintln!("--- {} {}: {error}", cli.display(), args.join(" ")),
+                }
             }
         }
     }
