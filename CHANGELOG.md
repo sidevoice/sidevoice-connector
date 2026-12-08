@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.23.0](https://github.com/sidevoice/sidevoice-connector/compare/v0.22.0...v0.23.0) (2026-12-08)
+
+
+### Features
+
+* **mcp:** one voice reply per message, one topic at a time ([#392](https://github.com/sidevoice/sidevoice-connector/issues/392)) ([3903dd4](https://github.com/sidevoice/sidevoice-connector/commit/3903dd4418c3dda4abbc87feae3c50d8864d4ce7))
+
+
+### Bug Fixes
+
+* **deps:** sidevoice-core 0.21.0 ([#393](https://github.com/sidevoice/sidevoice-connector/issues/393)) ([e7daeab](https://github.com/sidevoice/sidevoice-connector/commit/e7daeabba8ddfa014e8695fe70e5912d532d17be))
+
 ## [0.22.0](https://github.com/sidevoice/sidevoice-connector/compare/v0.21.0...v0.22.0) (2026-11-29)
 
 
