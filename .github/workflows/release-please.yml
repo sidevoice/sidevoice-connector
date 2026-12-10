@@ -48,6 +48,8 @@ jobs:
     name: Release assets
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
+    # A called workflow gets no more than this. `id-token: write` is for every OIDC login release.yml makes: the
+    # Windows signing (Azure), the attestation and npm's trusted publishing. Signing runs exactly as on a nightly.
     permissions:
       contents: write
       attestations: write

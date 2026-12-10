@@ -99,13 +99,18 @@ pub(crate) const MANIFEST: &str = "sidevoice-connector-manifest.json";
 pub(crate) const KIND: &str = "sidevoice-connector-v1";
 
 const USAGE: &str =
-    "usage: cargo xtask dist | verify ARCHIVE | verify-floor ARCHIVE | manifest DIR [--tag vX.Y.Z] | publish DIR TAG | npm ARCHIVE... | npm-smoke | npm-publish TAG | sentry-upload | e2e ARCHIVE | fixtures | core [DIR] | codex [DIR] | testbench [ARGS...]";
+    "usage: cargo xtask dist [build | package] | unpack ARCHIVE DIR | verify ARCHIVE | verify-floor ARCHIVE | manifest DIR [--tag vX.Y.Z] | publish DIR TAG | npm ARCHIVE... | npm-smoke | npm-publish TAG | sentry-upload | e2e ARCHIVE | fixtures | core [DIR] | codex [DIR] | testbench [ARGS...]";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["dist"] => dist::dist(),
+        ["dist", "build"] => dist::build(),
+        ["dist", "package"] => dist::package(),
+        // An archive unpacked and checked against its inventory, as `verify` does; prints its root.
+        ["unpack", archive, dir] => archive::unpack_checked(Path::new(archive), Path::new(dir))
+            .map(|(root, _)| println!("{}", root.display())),
         ["verify", archive] => verify::verify(Path::new(archive), None),
         ["verify-floor", archive] => verify::verify(Path::new(archive), Some(glibc::FLOOR_IMAGE)),
         ["manifest", dir] => manifest::manifest(Path::new(dir), None),

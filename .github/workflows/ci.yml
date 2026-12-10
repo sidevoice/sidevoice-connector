@@ -54,7 +54,28 @@ jobs:
       - if: runner.os == 'Windows'
         run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo xtask dist
+      # The two halves release.yml runs, with nothing in between: a pull request is never signed (release.yml signs on
+      # Windows, from main only).
+      - run: cargo xtask dist build
+      - run: cargo xtask dist package
+      # The unpacking and the program list release.yml's signature check uses, on the unsigned archive of a pull request.
+      - name: List the Windows programs in the archive (unsigned)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          ARCHIVE: target/dist/sidevoice-connector-${{ matrix.target }}.tar.zst
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $unpacked = Join-Path $env:RUNNER_TEMP 'unsigned-archive'
+          $root = cargo xtask unpack $env:ARCHIVE $unpacked | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { throw "cannot unpack $env:ARCHIVE" }
+          $files = @(Get-ChildItem -Path $root -Recurse -File -Include *.exe, *.dll)
+          if ($files.Count -lt 2) { throw "expected the connector and its launcher, found $($files.Count) programs" }
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature -FilePath $file.FullName
+            if ($signature.Status -ne 'NotSigned') { throw "$($file.Name): a pull request signed it ($($signature.Status))" }
+            Write-Output "$($file.Name): $($signature.Status)"
+          }
       - name: Check the Windows launcher version resource
         if: runner.os == 'Windows'
         shell: pwsh

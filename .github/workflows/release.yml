@@ -2,7 +2,8 @@ name: release
 
 # Merging is publishing. Every push to main replaces the `nightly` pre-release; release-please.yml calls this with
 # the vX.Y.Z tag it created. Per target: the tests (against `cargo xtask fixtures`: the pinned core release, Codex), then
-# `cargo xtask dist` (release binary, archive, verified by running the connector from it; on Linux
+# `cargo xtask dist build` (release binaries; on Windows then signed, from main only), `cargo xtask dist package` (archive,
+# verified by running the connector from it; on Windows the signatures inside it checked; on Linux
 # `cargo xtask verify-floor` runs it again on the oldest distribution it supports), and that archive installed end to
 # end on a fresh runner of its OS (e2e.yml: `cargo xtask e2e`). Then
 # `cargo xtask manifest`, one attestation over every asset, and `cargo xtask publish` (attach, read back, verify,
@@ -39,6 +40,11 @@ jobs:
   dist:
     name: Test and package (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    # `id-token` for the Windows signing login alone (azure/login, OIDC); no other target, and no other step, asks for a
+    # token. A called workflow gets no more than its caller grants: release-please.yml grants it too.
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: true
       matrix:
@@ -59,10 +65,68 @@ jobs:
       - run: cargo test --locked
       # Crash reports (connector/src/crash.rs): the DSN is baked into the binary at build time from the organisation's variable
       # `SENTRY_DSN`; this workflow builds nightlies and releases only (a pull request builds without one and sends nothing).
-      - name: Package
+      # `dist` in two halves (xtask/src/dist.rs): the programs that ship are staged in target/dist-stage/bin, signed there on
+      # Windows, and only then packaged: every digest, the archive, the attestation and the npm packages are of signed programs.
+      - name: Build
         env:
           SIDEVOICE_SENTRY_DSN: ${{ vars.SENTRY_DSN }}
-        run: cargo xtask dist
+        run: cargo xtask dist build
+      # Windows: Authenticode with Azure Artifact Signing (RELEASING.md, "Windows code signing"), as the identity
+      # `sidevoice-release-signing` (sidevoice/infrastructure, `signing/`), by OIDC: no secret exists. It trusts this
+      # repository's main branch only, so the condition is the ref and nothing else: a nightly (push to main) and a
+      # version (release-please.yml calls this from main; `github.ref` is the caller's) run exactly the same steps, and
+      # every nightly proves a release would sign. Never `inputs.tag` or the event here.
+      - name: Log in to Azure (Windows, main)
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: aafe5322-2e13-43b3-9863-66eabb4cc309
+          tenant-id: 20fe4565-1de7-4c5d-916b-f0a9edd03ccc
+          subscription-id: 37dc461b-766d-43d1-b5ba-3deee9d47f5f
+      # Every .exe and .dll that ships; timestamped, as the certificates last three days.
+      - name: Sign (Windows, main)
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://neu.codesigning.azure.net/
+          signing-account-name: Sidevoice
+          certificate-profile-name: sidevoice-public-trust
+          files-folder: ${{ github.workspace }}\target\dist-stage\bin
+          files-folder-filter: exe,dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+      - name: Package
+        run: cargo xtask dist package
+      # The archive as it will be uploaded, unpacked and checked against its inventory: every .exe and .dll in it carries a
+      # valid, timestamped signature of Twentynine Tech. Nothing unsigned leaves a signing run.
+      - name: Check the signatures in the archive (Windows, main)
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          ARCHIVE: target/dist/sidevoice-connector-${{ matrix.target }}.tar.zst
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $unpacked = Join-Path $env:RUNNER_TEMP 'signed-archive'
+          $root = cargo xtask unpack $env:ARCHIVE $unpacked | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { throw "cannot unpack $env:ARCHIVE" }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw 'signtool.exe not found' }
+          $files = @(Get-ChildItem -Path $root -Recurse -File -Include *.exe, *.dll)
+          if ($files.Count -lt 2) { throw "expected the connector and its launcher, found $($files.Count) programs" }
+          foreach ($file in $files) {
+            & $signtool.FullName verify /pa /v $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "not validly signed: $($file.FullName)" }
+            $signature = Get-AuthenticodeSignature -FilePath $file.FullName
+            if ($signature.Status -ne 'Valid') { throw "$($file.Name): signature status $($signature.Status)" }
+            if ($signature.SignerCertificate.Subject -notlike '*Twentynine Tech*') {
+              throw "$($file.Name): signed by $($signature.SignerCertificate.Subject)"
+            }
+            if (-not $signature.TimeStamperCertificate) { throw "$($file.Name): no timestamp" }
+            Write-Output "$($file.Name): $($signature.SignerCertificate.Subject)"
+          }
       # The Linux binary on the oldest distribution it supports (glibc floor, xtask/src/glibc.rs).
       - if: runner.os == 'Linux'
         run: cargo xtask verify-floor target/dist/sidevoice-connector-${{ matrix.target }}.tar.zst

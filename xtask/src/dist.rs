@@ -3,7 +3,14 @@
 //! On Linux the binary is linked against glibc [`glibc::FLOOR`] (`cargo zigbuild`, zig's glibc stubs), not against
 //! the build machine's, so it runs on every distribution from that release on; the inventory records the floor and
 //! `verify` checks the binary needs nothing newer.
+//!
+//! It runs in two halves, so that something can happen to the shipped programs in between (Windows: Authenticode
+//! signing, in `release.yml`): `cargo xtask dist build` builds them and leaves them as they will ship in
+//! [`STAGE_DIR`]`/bin`; `cargo xtask dist package` packages what is there and verifies the archive. `cargo xtask dist`
+//! is both, one after the other. Every digest (the inventory's, the archive's) is taken by `package`, of the programs
+//! as they are then.
 
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -25,14 +32,21 @@ use crate::{
 
 /// Where `dist` leaves the archive.
 pub(crate) const DIST_DIR: &str = "target/dist";
+/// Where `dist build` leaves the programs that ship (below `bin/`, as in the archive) for `dist package`.
+pub(crate) const STAGE_DIR: &str = "target/dist-stage";
 
+/// `cargo xtask dist`: [`build`], then [`package`].
 pub(crate) fn dist() -> Result<()> {
+    build()?;
+    package()
+}
+
+/// `cargo xtask dist build`: builds the release programs and leaves them in [`STAGE_DIR`]`/bin` exactly as they ship:
+/// their debug files split off (into `target/dist/debug`), checked to name no directory of this machine.
+pub(crate) fn build() -> Result<()> {
     let repo = repo();
     let target = host_target()?;
     let source_sha = git(&["rev-parse", "HEAD"])?;
-    let epoch: u64 = git(&["show", "-s", "--format=%ct", "HEAD"])?
-        .parse()
-        .map_err(|_| "commit time")?;
     let version = connector_version()?;
     let release_target =
         sidevoice_platform::target::by_name(target).expect("validated build target");
@@ -78,12 +92,11 @@ pub(crate) fn dist() -> Result<()> {
         return Err(format!("cargo {subcommand} failed"));
     }
 
-    let work = TempDir::new("sidevoice-connector-dist")?;
-    let stage = work.0.join(ROOT_NAME);
+    // Never what an earlier build left.
+    let stage = repo.join(STAGE_DIR);
+    let _ = fs::remove_dir_all(&stage);
     mkdir(&stage.join("bin"))?;
-    mkdir(&stage.join("notices"))?;
-    let entrypoint = entrypoint(target);
-    let binary = stage.join(&entrypoint);
+    let binary = stage.join(entrypoint(target));
     write(
         &binary,
         &read(&built.join(release_target.exe_name(PACKAGE)))?,
@@ -97,7 +110,6 @@ pub(crate) fn dist() -> Result<()> {
     )?;
     // The shipped binary, debug sections gone, names no directory of this machine in its panic locations (remap.rs).
     remap::check(&binary, &repo)?;
-    let mut executables = vec![entrypoint.clone()];
     if let Some(launcher) = background(target) {
         let staged = stage.join(&launcher);
         write(
@@ -107,7 +119,43 @@ pub(crate) fn dist() -> Result<()> {
         chmod(&staged, 0o755)?;
         // The launcher is built with the same flags: it names no directory of this machine either.
         remap::check(&staged, &repo)?;
-        executables.push(launcher);
+    }
+    println!(
+        "{}",
+        json!({"target": target, "version": version, "staged": stage.join("bin")})
+    );
+    Ok(())
+}
+
+/// `cargo xtask dist package`: packages the programs `dist build` left in [`STAGE_DIR`]`/bin`, as they are now, with
+/// the licence, the notices and the pinned core into the release archive in [`DIST_DIR`], then verifies it.
+pub(crate) fn package() -> Result<()> {
+    let repo = repo();
+    let target = host_target()?;
+    let source_sha = git(&["rev-parse", "HEAD"])?;
+    let epoch: u64 = git(&["show", "-s", "--format=%ct", "HEAD"])?
+        .parse()
+        .map_err(|_| "commit time")?;
+    let version = connector_version()?;
+    let release_target =
+        sidevoice_platform::target::by_name(target).expect("validated build target");
+    let triple = release_target.triple;
+    let linux = release_target.os == "linux";
+
+    let work = TempDir::new("sidevoice-connector-dist")?;
+    let stage = work.0.join(ROOT_NAME);
+    mkdir(&stage.join("bin"))?;
+    mkdir(&stage.join("notices"))?;
+    let entrypoint = entrypoint(target);
+    let mut executables = vec![entrypoint.clone()];
+    executables.extend(background(target));
+    let staged = repo.join(STAGE_DIR);
+    for program in &executables {
+        let bytes = read(&staged.join(program))
+            .map_err(|error| format!("{error} (`cargo xtask dist build` stages it)"))?;
+        let copy = stage.join(program);
+        write(&copy, &bytes)?;
+        chmod(&copy, 0o755)?;
     }
     write(&stage.join("LICENSE"), &read(&repo.join("LICENSE"))?)?;
     stage_notices(&stage.join("notices"), triple)?;
