@@ -1,7 +1,8 @@
 name: release
 
 # Merging is publishing. Every push to main replaces the `nightly` pre-release; release-please.yml calls this with
-# the vX.Y.Z tag it created. Per target: the tests (against `cargo xtask fixtures`: the pinned core release, Codex), then
+# the vX.Y.Z tag it created. First the commit to build (job `ref`: the commit pushed to main, or that tag's commit, on
+# main). Then per target: the tests (against `cargo xtask fixtures`: the pinned core release, Codex), then
 # `cargo xtask dist build` (release binaries; on Windows then signed, from main only), `cargo xtask dist package` (archive,
 # verified by running the connector from it; on Windows the signatures inside it checked; on Linux
 # `cargo xtask verify-floor` runs it again on the oldest distribution it supports), and that archive installed end to
@@ -37,11 +38,67 @@ env:
   TAG: ${{ inputs.tag || 'nightly' }}
 
 jobs:
+  # The commit every other job checks out, resolved before any code of this repository runs. `dist` holds
+  # `id-token: write` under this run's OIDC subject (main's, which the Windows signing identity trusts), and `publish`
+  # and `npm` hold it for the attestation and npm, so none of them may run a tree main has not taken in. A push builds
+  # `github.sha`, the commit just pushed to main. A `tag` (release-please's call) must be a `vX.Y.Z` tag, looked up
+  # under refs/tags (never a branch of the same name), whose commit is main's head or an ancestor of it; it is resolved
+  # here to that commit's SHA, so moving the tag afterwards changes nothing. Anything else fails the run. Inline shell
+  # over the API only, inputs through the environment: no checkout, nothing from the requested ref executes in this job.
+  ref:
+    name: Resolve the commit to build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          PUSHED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REQUESTED_TAG" ]; then
+            if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::no tag given and this is not a push to main ($GITHUB_EVENT_NAME, $GITHUB_REF)"
+              exit 1
+            fi
+            sha=$PUSHED_SHA
+          else
+            if ! [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::tag '$REQUESTED_TAG' is not of the form vX.Y.Z"
+              exit 1
+            fi
+            # The commit the tag names (an annotated tag is peeled to its commit).
+            sha=$(gh api "repos/$REPO/commits/refs/tags/$REQUESTED_TAG" --jq .sha)
+            # `ahead` or `identical`: main contains that commit.
+            status=$(gh api "repos/$REPO/compare/$sha...main" --jq .status)
+            case "$status" in
+              ahead | identical) ;;
+              *)
+                echo "::error::$REQUESTED_TAG ($sha) is not on main (compare: $status)"
+                exit 1
+                ;;
+            esac
+          fi
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::unexpected commit id '$sha'"
+            exit 1
+          fi
+          echo "Building $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   dist:
     name: Test and package (${{ matrix.target }})
+    needs: ref
     runs-on: ${{ matrix.runner }}
-    # `id-token` for the Windows signing login alone (azure/login, OIDC); no other target, and no other step, asks for a
-    # token. A called workflow gets no more than its caller grants: release-please.yml grants it too.
+    # `id-token: write` is meant for the Windows signing login alone (azure/login, OIDC); only those steps ask for a
+    # token. GitHub grants it to the whole job, every target and every step, so this is intent, not enforcement: what
+    # bounds it is that the job only ever checks out the commit `ref` resolved, code main has taken in. A called
+    # workflow gets no more than its caller grants: release-please.yml grants it too.
     permissions:
       contents: read
       id-token: write
@@ -59,7 +116,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ inputs.tag || github.sha }}
+          ref: ${{ needs.ref.outputs.sha }}
       - uses: ./.github/actions/setup
       - run: cargo xtask fixtures
       - run: cargo test --locked
@@ -75,7 +132,8 @@ jobs:
       # `sidevoice-release-signing` (sidevoice/infrastructure, `signing/`), by OIDC: no secret exists. It trusts this
       # repository's main branch only, so the condition is the ref and nothing else: a nightly (push to main) and a
       # version (release-please.yml calls this from main; `github.ref` is the caller's) run exactly the same steps, and
-      # every nightly proves a release would sign. Never `inputs.tag` or the event here.
+      # every nightly proves a release would sign. Never `inputs.tag` or the event here. What is built is the commit
+      # `ref` resolved: main's, never a branch or commit merely named like a tag.
       - name: Log in to Azure (Windows, main)
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -83,7 +141,8 @@ jobs:
           client-id: aafe5322-2e13-43b3-9863-66eabb4cc309
           tenant-id: 20fe4565-1de7-4c5d-916b-f0a9edd03ccc
           subscription-id: 37dc461b-766d-43d1-b5ba-3deee9d47f5f
-      # Every .exe and .dll that ships; timestamped, as the certificates last three days.
+      # Every .exe and .dll this repository builds (the bundled core is signed by its own release, RELEASING.md);
+      # timestamped, as the certificates last three days.
       - name: Sign (Windows, main)
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
@@ -99,8 +158,9 @@ jobs:
           cache-dependencies: false
       - name: Package
         run: cargo xtask dist package
-      # The archive as it will be uploaded, unpacked and checked against its inventory: every .exe and .dll in it carries a
-      # valid, timestamped signature of Twentynine Tech. Nothing unsigned leaves a signing run.
+      # The archive as it will be uploaded, unpacked and checked against its inventory: every .exe and .dll lying in it
+      # carries a valid, timestamped signature of Twentynine Tech. The pinned core's nested .tar.zst is not opened here
+      # yet (RELEASING.md, "Windows code signing").
       - name: Check the signatures in the archive (Windows, main)
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
         shell: pwsh
@@ -150,14 +210,14 @@ jobs:
   # Each archive installed end to end on a fresh runner of its OS (e2e.yml) before anything is published.
   e2e:
     name: e2e
-    needs: dist
+    needs: [ref, dist]
     uses: ./.github/workflows/e2e.yml
     with:
-      ref: ${{ inputs.tag || github.sha }}
+      ref: ${{ needs.ref.outputs.sha }}
 
   publish:
     name: Manifest, attest, publish
-    needs: [dist, e2e]
+    needs: [ref, dist, e2e]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -170,7 +230,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ inputs.tag || github.sha }}
+          ref: ${{ needs.ref.outputs.sha }}
       - uses: ./.github/actions/setup
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -192,7 +252,7 @@ jobs:
   # platform packages, then the launcher `sidevoice` staged for a maintainer's approval on npmjs.com. RELEASING.md.
   npm:
     name: Publish to npm
-    needs: publish
+    needs: [ref, publish]
     if: inputs.tag
     runs-on: ubuntu-24.04
     permissions:
@@ -205,7 +265,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ inputs.tag }}
+          ref: ${{ needs.ref.outputs.sha }}
       - uses: ./.github/actions/setup
       # Trusted publishing needs Node.js 22.14 or later; no registry-url, so no .npmrc and no token.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
