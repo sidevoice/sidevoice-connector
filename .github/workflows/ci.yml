@@ -76,6 +76,17 @@ jobs:
             if ($signature.Status -ne 'NotSigned') { throw "$($file.Name): a pull request signed it ($($signature.Status))" }
             Write-Output "$($file.Name): $($signature.Status)"
           }
+          # The pinned core's archive inside, unpacked as release.yml unpacks it: signed by the core's own release, so
+          # only listed here; release.yml enforces its signature.
+          $coreRoot = cargo xtask unpack-core $env:ARCHIVE (Join-Path $env:RUNNER_TEMP 'unsigned-core') | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { throw "cannot unpack the core $env:ARCHIVE carries" }
+          if (-not (Test-Path -PathType Leaf (Join-Path $coreRoot 'bin\sidevoice-core.exe'))) {
+            throw "the core $env:ARCHIVE carries has no bin\sidevoice-core.exe"
+          }
+          foreach ($file in @(Get-ChildItem -Path $coreRoot -Recurse -File -Include *.exe, *.dll)) {
+            $signature = Get-AuthenticodeSignature -FilePath $file.FullName
+            Write-Output "core $($file.Name): $($signature.Status) $($signature.SignerCertificate.Subject)"
+          }
       - name: Check the Windows launcher version resource
         if: runner.os == 'Windows'
         shell: pwsh

@@ -8,6 +8,9 @@
 //!   links and (Linux) that it needs no glibc newer than the floor the inventory records, and run it from there: it
 //!   must report the version and build identity the inventory names, and stage the core it carries into a release,
 //!   checked against its own inventory.
+//! - `unpack ARCHIVE DIR`: unpack it into DIR, checked against its inventory as `verify` checks it; prints its root.
+//! - `unpack-core ARCHIVE DIR`: as `unpack` (into `DIR/connector`), then the core archive it carries unpacked into
+//!   `DIR/core`, which must hold the core's program; prints the core's root. The Windows signature gate reads both.
 //! - `verify-floor ARCHIVE` (Linux, needs Docker): `verify`, running the binary in a container of the oldest
 //!   distribution it supports, whose glibc is the floor (`glibc::FLOOR_IMAGE`). The core is not run there: the
 //!   pinned core release has a floor of its own.
@@ -99,7 +102,7 @@ pub(crate) const MANIFEST: &str = "sidevoice-connector-manifest.json";
 pub(crate) const KIND: &str = "sidevoice-connector-v1";
 
 const USAGE: &str =
-    "usage: cargo xtask dist [build | package] | unpack ARCHIVE DIR | verify ARCHIVE | verify-floor ARCHIVE | manifest DIR [--tag vX.Y.Z] | publish DIR TAG | npm ARCHIVE... | npm-smoke | npm-publish TAG | sentry-upload | e2e ARCHIVE | fixtures | core [DIR] | codex [DIR] | testbench [ARGS...]";
+    "usage: cargo xtask dist [build | package] | unpack ARCHIVE DIR | unpack-core ARCHIVE DIR | verify ARCHIVE | verify-floor ARCHIVE | manifest DIR [--tag vX.Y.Z] | publish DIR TAG | npm ARCHIVE... | npm-smoke | npm-publish TAG | sentry-upload | e2e ARCHIVE | fixtures | core [DIR] | codex [DIR] | testbench [ARGS...]";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -111,6 +114,9 @@ fn main() {
         // An archive unpacked and checked against its inventory, as `verify` does; prints its root.
         ["unpack", archive, dir] => archive::unpack_checked(Path::new(archive), Path::new(dir))
             .map(|(root, _)| println!("{}", root.display())),
+        // The core that archive carries, unpacked beside it; prints the core's root.
+        ["unpack-core", archive, dir] => core::unpack_carried(Path::new(archive), Path::new(dir))
+            .map(|root| println!("{}", root.display())),
         ["verify", archive] => verify::verify(Path::new(archive), None),
         ["verify-floor", archive] => verify::verify(Path::new(archive), Some(glibc::FLOOR_IMAGE)),
         ["manifest", dir] => manifest::manifest(Path::new(dir), None),

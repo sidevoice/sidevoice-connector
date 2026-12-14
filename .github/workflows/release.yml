@@ -141,8 +141,8 @@ jobs:
           client-id: aafe5322-2e13-43b3-9863-66eabb4cc309
           tenant-id: 20fe4565-1de7-4c5d-916b-f0a9edd03ccc
           subscription-id: 37dc461b-766d-43d1-b5ba-3deee9d47f5f
-      # Every .exe and .dll this repository builds (the bundled core is signed by its own release, RELEASING.md);
-      # timestamped, as the certificates last three days.
+      # Every .exe and .dll this repository builds (the bundled core is signed by its own release and checked below,
+      # RELEASING.md); timestamped, as the certificates last three days.
       - name: Sign (Windows, main)
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
@@ -158,34 +158,46 @@ jobs:
           cache-dependencies: false
       - name: Package
         run: cargo xtask dist package
-      # The archive as it will be uploaded, unpacked and checked against its inventory: every .exe and .dll lying in it
-      # carries a valid, timestamped signature of Twentynine Tech. The pinned core's nested .tar.zst is not opened here
-      # yet (RELEASING.md, "Windows code signing").
+      # The archive as it will be uploaded, unpacked and checked against its inventory, and the pinned core's archive it
+      # carries (core/sidevoice-core-<version>-windows-x86_64.tar.zst, signed by the core's own release) unpacked too:
+      # every .exe and .dll lying in either, the core's bin/sidevoice-core.exe required among them, carries a valid,
+      # timestamped signature whose signer's CN or O is exactly the publisher (RELEASING.md, "Windows code signing").
       - name: Check the signatures in the archive (Windows, main)
         if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           ARCHIVE: target/dist/sidevoice-connector-${{ matrix.target }}.tar.zst
+          PUBLISHER: Twentynine Tech Sociedad Limitada
         run: |
           $ErrorActionPreference = 'Stop'
           $unpacked = Join-Path $env:RUNNER_TEMP 'signed-archive'
           $root = cargo xtask unpack $env:ARCHIVE $unpacked | Select-Object -Last 1
           if ($LASTEXITCODE -ne 0) { throw "cannot unpack $env:ARCHIVE" }
+          $coreRoot = cargo xtask unpack-core $env:ARCHIVE (Join-Path $env:RUNNER_TEMP 'signed-core') | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { throw "cannot unpack the core $env:ARCHIVE carries" }
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName | Select-Object -Last 1
           if (-not $signtool) { throw 'signtool.exe not found' }
           $files = @(Get-ChildItem -Path $root -Recurse -File -Include *.exe, *.dll)
           if ($files.Count -lt 2) { throw "expected the connector and its launcher, found $($files.Count) programs" }
+          if (-not (Test-Path -PathType Leaf (Join-Path $coreRoot 'bin\sidevoice-core.exe'))) {
+            throw "the core $env:ARCHIVE carries has no bin\sidevoice-core.exe"
+          }
+          $files += @(Get-ChildItem -Path $coreRoot -Recurse -File -Include *.exe, *.dll)
           foreach ($file in $files) {
             & $signtool.FullName verify /pa /v $file.FullName
             if ($LASTEXITCODE -ne 0) { throw "not validly signed: $($file.FullName)" }
             $signature = Get-AuthenticodeSignature -FilePath $file.FullName
-            if ($signature.Status -ne 'Valid') { throw "$($file.Name): signature status $($signature.Status)" }
-            if ($signature.SignerCertificate.Subject -notlike '*Twentynine Tech*') {
-              throw "$($file.Name): signed by $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -ne 'Valid') { throw "$($file.FullName): signature status $($signature.Status)" }
+            # The publisher is the whole CN or O of the signer, compared exactly; never a part of the subject.
+            $names = @($signature.SignerCertificate.SubjectName.EnumerateRelativeDistinguishedNames() |
+              Where-Object { -not $_.HasMultipleElements -and $_.GetSingleElementType().Value -in '2.5.4.3', '2.5.4.10' } |
+              ForEach-Object { $_.GetSingleElementValue() })
+            if ($names -cnotcontains $env:PUBLISHER) {
+              throw "$($file.FullName): signed by $($signature.SignerCertificate.Subject), not $env:PUBLISHER"
             }
-            if (-not $signature.TimeStamperCertificate) { throw "$($file.Name): no timestamp" }
-            Write-Output "$($file.Name): $($signature.SignerCertificate.Subject)"
+            if (-not $signature.TimeStamperCertificate) { throw "$($file.FullName): no timestamp" }
+            Write-Output "$($file.FullName): $($signature.SignerCertificate.Subject), timestamped by $($signature.TimeStamperCertificate.Subject)"
           }
       # The Linux binary on the oldest distribution it supports (glibc floor, xtask/src/glibc.rs).
       - if: runner.os == 'Linux'
