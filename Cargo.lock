@@ -1749,8 +1749,8 @@ dependencies = [
 
 [[package]]
 name = "sidevoice-platform"
-version = "0.21.0"
-source = "git+https://github.com/sidevoice/sidevoice-core?tag=v0.21.0#056e79267f81074f72b708bbbbc9117fbdf83cb9"
+version = "0.21.1"
+source = "git+https://github.com/sidevoice/sidevoice-core?tag=v0.21.1#fea070013979ec217eb2719522f8b8f103044c52"
 dependencies = [
  "dirs",
  "exacl",

@@ -20,7 +20,7 @@ The earlier Node package, `@sidevoice/uplink` on npm, is deprecated and no longe
 | Approve the staged `sidevoice` on npmjs.com | a maintainer (2FA), other than the one who cut the release | The version reaches people: `npx sidevoice` installs it (dist-tag `latest`, or `next` for a candidate). |
 
 The tests are part of the build: an asset is only produced on a target where the whole suite passed. Everything
-besides the GitHub steps is code in `xtask/` (`cargo xtask fixtures | dist | unpack | verify | verify-floor | manifest |
+besides the GitHub steps is code in `xtask/` (`cargo xtask fixtures | dist | unpack | unpack-core | verify | verify-floor | manifest |
 publish | npm | npm-smoke | npm-publish`):
 
 - `cargo xtask fixtures` fetches what the tests run against: the sidevoice-core release whose version is the
@@ -257,27 +257,31 @@ The connector's own Windows programs (`bin/sidevoice-connector.exe`, `bin/sidevo
 `.exe` or `.dll` this repository builds into `bin/`) are Authenticode-signed with Azure Artifact Signing: account
 `Sidevoice` (`https://neu.codesigning.azure.net/`), certificate profile `sidevoice-public-trust`, SHA-256 digest,
 timestamped by `http://timestamp.acs.microsoft.com` (the certificates last three days; the timestamp keeps the
-signature valid after). The signer is Twentynine Tech. Azure is declared in sidevoice/infrastructure (`signing/`).
+signature valid after). The signer is Twentynine Tech Sociedad Limitada (`CN` and `O` of the
+certificate). Azure is declared in sidevoice/infrastructure (`signing/`).
 
-The bundled core is not among them. The archive carries the pinned core release's own `.tar.zst` unchanged, and its
-`bin/sidevoice-core.exe` is signed, if at all, by the core's own release pipeline (sidevoice-core#276), from the first
-core release made after it. This workflow does not open that nested archive and does not re-verify the core's
-signature yet: a core pinned from before then ships unsigned inside a signed connector archive.
+The bundled core is not among them: the archive carries the pinned core release's own `.tar.zst` unchanged, and its
+`bin/sidevoice-core.exe` is signed by the core's own release pipeline (sidevoice-core#276; core v0.21.1 is the first
+signed release). This workflow does not re-sign it, but its signature gate opens that nested archive and checks it
+like the connector's own programs, so a connector release can no longer bundle an unsigned core: pinning a core
+release from before v0.21.1 fails every nightly and release.
 
 - **Where.** `release.yml`, job `dist`, Windows only: `cargo xtask dist build` stages the programs in
   `target/dist-stage/bin`; `azure/login` and `azure/artifact-signing-action` sign them there; `cargo xtask dist
   package` packages them. So the inventory's digests, the archive, `SHA256SUMS`, the manifest, the attestation and the
   npm package `@sidevoice/sidevoice-win32-x64` (made from the published archive) are all of the signed programs. Then
-  the archive is unpacked (`cargo xtask unpack`) and every `.exe` and `.dll` lying in it (not inside the nested core
-  archive) must pass `signtool verify /pa` and carry a valid, timestamped signature whose subject names Twentynine
-  Tech, or the run fails and nothing is published.
+  the archive is unpacked (`cargo xtask unpack`), and so is the core archive it carries (`cargo xtask unpack-core`,
+  which must hold `bin/sidevoice-core.exe`). Every `.exe` and `.dll` lying in either must pass `signtool verify /pa`,
+  have status `Valid`, be timestamped, and be signed by a certificate whose `CN` or `O` is exactly `Twentynine Tech
+  Sociedad Limitada` (the whole value, never a part of the subject), or the run fails and nothing is published.
 - **Who.** The user-assigned identity `sidevoice-release-signing`, by OIDC (`id-token: write`); no secret exists. Its
   federated credential trusts only `refs/heads/main` of this repository; its client id, the tenant and the
   subscription are written in `release.yml` (identifiers, not secrets).
 - **When.** Only when `github.ref` is `refs/heads/main`, never on anything else. The nightly (push to `main`) and a
   version (`release-please.yml` calls `release.yml` from `main`, and a called workflow sees its caller's ref) run the
   very same steps with the same permissions, so every nightly proves a release signs. Pull requests (`ci.yml`) never
-  log in to Azure and check that their archive is unsigned.
+  log in to Azure and check that their archive's own programs are unsigned; they unpack the nested core the same way
+  and list its programs' signatures without enforcing them.
 - **What is built.** The signing ref alone is not enough: release-please.yml passes a bare `vX.Y.Z`, and a checkout of
   an unqualified name takes a branch of that name before the tag. So the workflow's first job (`ref`, inline shell over
   the GitHub API, no checkout) resolves the commit every other job checks out: on a push, the commit pushed to main;
@@ -286,7 +290,8 @@ signature yet: a core pinned from before then ships unsigned inside a signed con
   create a `vX.Y.Z` tag on one of its commits, can still get it signed. `id-token: write` is granted to the whole
   `dist` job (every target, every step), not only to the signing steps: only main's code runs there.
 - **Check a download** on Windows: `Get-AuthenticodeSignature bin\sidevoice-connector.exe` (status `Valid`, signer
-  Twentynine Tech).
+  Twentynine Tech Sociedad Limitada); the same for `bin\sidevoice-background.exe` and, once the core archive under `core\`
+  is unpacked, its `bin\sidevoice-core.exe`.
 
 ## Which version comes next
 

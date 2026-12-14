@@ -2,7 +2,7 @@
 //! `sidevoice-platform` tag in `Cargo.toml`, for this host, checked before it is unpacked.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
@@ -221,6 +221,25 @@ pub(crate) fn core(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The core a connector archive carries, opened: the archive unpacked and checked against its inventory into
+/// `DIR/connector` (as `cargo xtask unpack` does, so the nested archive's digest is the one the inventory records),
+/// then that nested archive unpacked into `DIR/core`, which must hold the core's program. Returns the core's root, so
+/// a check can reach every file the core ships (the Windows signature gate in `release.yml`).
+pub(crate) fn unpack_carried(archive: &Path, dir: &Path) -> Result<PathBuf> {
+    let (root, inventory) = crate::archive::unpack_checked(archive, &dir.join("connector"))?;
+    let carried = root.join(
+        inventory["core"]["archive"]
+            .as_str()
+            .ok_or("the inventory names no core")?,
+    );
+    let core_root = unpack(&carried, &dir.join("core"), ROOT)?;
+    let entrypoint = entrypoint(inventory["target"].as_str().unwrap_or(""));
+    if !core_root.join(&entrypoint).is_file() {
+        return Err(format!("{} has no {entrypoint}", carried.display()));
+    }
+    Ok(core_root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +261,77 @@ mod tests {
         assert_eq!(entrypoint("linux-x86_64"), "bin/sidevoice-core");
         assert_eq!(entrypoint("macos-aarch64"), "bin/sidevoice-core");
         assert_eq!(entrypoint("windows-x86_64"), "bin/sidevoice-core.exe");
+    }
+
+    /// A Windows connector archive carrying a real core archive whose tree holds `core_files`.
+    fn connector_carrying(work: &Path, core_files: &[&str]) -> PathBuf {
+        let target = "windows-x86_64";
+        let core_src = work.join("core-src");
+        for name in core_files {
+            let path = core_src.join(ROOT).join(name);
+            mkdir(path.parent().unwrap()).unwrap();
+            write(&path, name.as_bytes()).unwrap();
+        }
+        let core_archive = core_src.join("core.tar.zst");
+        crate::archive::write_archive(&core_src, ROOT, core_files, 1, &core_archive).unwrap();
+
+        let root = crate::archive::test_tree(
+            work,
+            target,
+            "0123456789abcdef0123456789abcdef01234567",
+            "1.2.3",
+            crate::archive::test_core_record,
+        );
+        let name = format!("{}/{}", crate::CORE_DIR, archive_name("0.2.0", target));
+        write(&root.join(&name), &read(&core_archive).unwrap()).unwrap();
+        let record = crate::util::file_record(&root.join(&name), &name).unwrap();
+        let inventory_path = root.join(crate::INVENTORY);
+        let mut inventory: serde_json::Value =
+            serde_json::from_slice(&read(&inventory_path).unwrap()).unwrap();
+        for file in inventory["files"].as_array_mut().unwrap() {
+            if file["name"] == name.as_str() {
+                *file = record.clone();
+            }
+        }
+        inventory["core"] = crate::archive::test_core_record(&record);
+        write(&inventory_path, &canonical(&inventory)).unwrap();
+
+        let archive = work.join("connector.tar.zst");
+        crate::archive::write_archive(
+            work,
+            crate::ROOT_NAME,
+            &["bin/sidevoice-connector.exe"],
+            1,
+            &archive,
+        )
+        .unwrap();
+        archive
+    }
+
+    #[test]
+    fn the_carried_core_is_unpacked_with_its_program() {
+        let work = TempDir::new("xtask-unpack-core").unwrap();
+        let archive = connector_carrying(&work.0, &["bin/sidevoice-core.exe", "bin/helper.dll"]);
+        let out = TempDir::new("xtask-unpack-core-out").unwrap();
+        let core_root = unpack_carried(&archive, &out.0).unwrap();
+        assert_eq!(core_root, out.0.join("core").join(ROOT));
+        assert!(core_root.join("bin/sidevoice-core.exe").is_file());
+        assert!(core_root.join("bin/helper.dll").is_file());
+        assert!(out
+            .0
+            .join("connector")
+            .join(crate::ROOT_NAME)
+            .join("bin/sidevoice-connector.exe")
+            .is_file());
+    }
+
+    #[test]
+    fn a_carried_core_without_its_program_is_refused() {
+        let work = TempDir::new("xtask-unpack-core-missing").unwrap();
+        let archive = connector_carrying(&work.0, &["bin/other.exe"]);
+        let out = TempDir::new("xtask-unpack-core-missing-out").unwrap();
+        let error = unpack_carried(&archive, &out.0).unwrap_err();
+        assert!(error.contains("bin/sidevoice-core.exe"), "{error}");
     }
 
     fn manifest(dependency: &str) -> String {
