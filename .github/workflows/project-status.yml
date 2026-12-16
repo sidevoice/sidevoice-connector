@@ -3,7 +3,7 @@ name: Project status
 
 on:
   issues:
-    types: [assigned]
+    types: [opened, reopened, transferred, assigned]
   pull_request:
     types: [opened, reopened, ready_for_review, converted_to_draft]
   pull_request_review:
