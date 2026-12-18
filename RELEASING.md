@@ -34,6 +34,9 @@ publish | npm | npm-smoke | npm-publish`):
   runs here; run it by name before a release or a change to the harness adapters (credentials and setup are in its
   header):
   `cargo test -p sidevoice-connector --test claude_roundtrip -- --ignored --nocapture`.
+  The harness round-trip suite (`connector/tests/roundtrip/`) does the same for every harness against a mock model, with
+  no account: also `#[ignore]`d, run by the `harness-suite.yml` workflow (by hand, and nightly) on Linux, macOS and
+  Windows, never per pull request: `cargo test -p sidevoice-connector --test roundtrip -- --ignored --nocapture`.
 - `cargo xtask dist` builds this machine's release binary and packages it exactly as the release does (it is `cargo xtask dist build`
   then `cargo xtask dist package`, which the release runs as two steps to sign the Windows programs in between), with the
   pinned core release's archive for this machine (fetched and checked as `fixtures` checks it), then verifies the

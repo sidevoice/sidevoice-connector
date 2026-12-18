@@ -1,0 +1,47 @@
+name: Harness suite
+
+# The harness round-trip suite (connector/tests/roundtrip, sidevoice-connector#286): each agent's real CLI runs against a
+# mock model with the connector's real MCP server, and a message delivered through the connector must come back. No
+# account and no secret. Never run by a pull request or a release, so it costs nothing per change: run it by hand before
+# a release or a change to an adapter, or let the nightly run catch a CLI that moved. A harness's own test is added to
+# the suite, not here (connector/tests/roundtrip/main.rs).
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-suite
+  cancel-in-progress: false
+
+jobs:
+  suite:
+    name: Round trip (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: macos-aarch64, runner: macos-15 }
+          - { target: windows-x86_64, runner: windows-2025 }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      # The pinned core and the pinned Codex (target/), and the Claude Code release the end-to-end test pins, on PATH.
+      - run: cargo xtask fixtures
+      - name: Claude Code, as pinned for the end-to-end test
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^pub(crate) const CLAUDE_CODE_VERSION: &str = "\([^"]*\)".*/\1/p' xtask/src/e2e.rs)
+          test -n "$version"
+          npm install --global "@anthropic-ai/claude-code@$version"
+      - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture
