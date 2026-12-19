@@ -25,6 +25,12 @@ pub const HOME: crate::profile::AgentHome = crate::profile::AgentHome {
 pub const ADAPTER: super::Adapter = super::Adapter {
     id: "codex",
     display_name: "Codex",
+    // OpenAI publishes no Codex icon for third parties, so Codex wears the OpenAI Blossom: https://openai.com/brand/
+    // (`OAI_OpenAI-Blossom_Black.svg`), path data unchanged, in `currentColor` (black or white only, as the rules ask).
+    // Its viewBox is cut to the mark: the kit keeps its clear space inside the drawing, which the app gives around it.
+    // Rules: use as provided, only where it relates to OpenAI, never more prominent than Sidevoice's own branding, no
+    // implied endorsement. Trademark: OpenAI. Used to identify the integration; not an endorsement.
+    logo: Some(include_str!("codex/logo.svg")),
     is_client: |client| super::client_name(client).contains("codex"),
     homes: &[HOME],
     programs: &registration::PROGRAMS,

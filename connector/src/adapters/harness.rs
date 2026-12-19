@@ -261,11 +261,18 @@ pub trait Harness: Send + Sync {
 
 /// What an adapter declares about itself, so that nothing outside its module names it: one `ADAPTER` per adapter
 /// module, listed once (`adapters!`) in the adapters' module root.
+/// The largest logo an adapter ships, and the largest the app draws.
+pub const LOGO_LIMIT: usize = 16 * 1024;
+
 pub struct Adapter {
     /// Its harness's [`Harness::id`].
     pub id: &'static str,
     /// How people see the agent named: a proper noun, never translated.
     pub display_name: &'static str,
+    /// The agent's mark, as the app draws it beside the name: an SVG document, at most [`LOGO_LIMIT`] bytes; one drawn
+    /// only in `currentColor` is a glyph the app tints with the text around it. Its module says where it comes from;
+    /// `None` when the owner's rules do not let Sidevoice show it, and the app shows its generic mark.
+    pub logo: Option<&'static str>,
     /// Whether an MCP client's `clientInfo` is this agent's.
     pub is_client: fn(&Value) -> bool,
     /// The directories the agent keeps, named by environment variables: what the profile resolves for them.

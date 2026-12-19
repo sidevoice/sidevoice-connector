@@ -486,6 +486,10 @@ async fn an_agent_is_listed_when_its_program_is_installed_not_for_its_home_alone
         std::env::set_var(&variable, program);
         let found = host.handle("agents.list", json!({"rescan":true})).await;
         assert_eq!(row(&found, id)["present"], true, "{found}");
+        // Named and drawn as its adapter says, so the app keeps no list of agents.
+        let identity = crate::adapters::identity(id);
+        assert_eq!(row(&found, id)["label"], identity["name"], "{found}");
+        assert_eq!(row(&found, id)["logo"], identity["logo"], "{found}");
         assert!(
             row(&found, id)["evidence"]
                 .as_array()

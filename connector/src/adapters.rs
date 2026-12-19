@@ -10,7 +10,7 @@ mod watch;
 
 pub use harness::{
     client_name, Adapter, Agent, CallContext, Conversation, Harness, Inbound, Limit, Model,
-    Registry, Sent, State, Status,
+    Registry, Sent, State, Status, LOGO_LIMIT,
 };
 pub use http::{endpoint, post, Unregistered};
 
@@ -47,6 +47,17 @@ pub fn adapter(id: &str) -> Option<&'static Adapter> {
 /// How people see the agent of harness `id` named: its adapter's name, else the id itself.
 pub fn display_name(id: &str) -> &str {
     adapter(id).map_or(id, |adapter| adapter.display_name)
+}
+
+/// How the app shows the agent of harness `id`, sent with what already names it (a conversation's registration, a row
+/// of the agent list) so that the app keeps no list of agents: its adapter's name and logo; the id itself as the name,
+/// and no logo, when Sidevoice ships no adapter for it.
+pub fn identity(id: &str) -> Value {
+    let mut identity = json!({"name": display_name(id)});
+    if let Some(logo) = adapter(id).and_then(|adapter| adapter.logo) {
+        identity["logo"] = json!(logo);
+    }
+    identity
 }
 
 impl Registry {
@@ -336,6 +347,26 @@ mod tests {
     use super::envelope;
     use super::unidentified;
     use serde_json::{json, Value};
+
+    /// Every logo an adapter ships is one the app draws: an SVG document within the limit.
+    #[test]
+    fn every_shipped_logo_is_an_svg_within_the_limit() {
+        for adapter in super::ADAPTERS {
+            if let Some(logo) = adapter.logo {
+                assert!(logo.trim_start().starts_with("<svg"), "{}", adapter.id);
+                assert!(logo.trim_end().ends_with("</svg>"), "{}", adapter.id);
+                assert!(logo.len() <= super::LOGO_LIMIT, "{}", adapter.id);
+                assert!(!logo.contains("<script"), "{}", adapter.id);
+            }
+            let identity = super::identity(adapter.id);
+            assert_eq!(identity["name"], adapter.display_name);
+            assert_eq!(identity.get("logo").and_then(Value::as_str), adapter.logo);
+        }
+        assert_eq!(
+            super::identity("an-agent-sidevoice-does-not-ship"),
+            json!({"name": "an-agent-sidevoice-does-not-ship"})
+        );
+    }
 
     fn event(kind: &str, channel: &str, text: &str) -> serde_json::Value {
         json!({"channel":channel,"session_id":"s","revision":4,"epoch":2,

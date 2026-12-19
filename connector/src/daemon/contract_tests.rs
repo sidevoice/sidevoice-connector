@@ -969,3 +969,52 @@ async fn the_core_reads_the_connector_log_over_the_link_and_a_read_writes_nothin
     assert_eq!(&after[..before.len()], &before[..]);
     assert_eq!(&after[before.len()..], b"three\n");
 }
+
+/// A registration tells the core how the app shows its agent: the adapter's name and logo for a harness Sidevoice
+/// ships, the id itself and no logo for one it does not, so the app keeps no list of agents.
+#[tokio::test]
+async fn a_registration_carries_its_agent_s_name_and_logo() {
+    let scratch = crate::test_support::temp_dir("register-identity");
+    let link = Link::new();
+    let mut core = link.attached().await;
+    let (daemon, _) = daemon(&scratch, link.clone());
+    let shipped = crate::adapters::ADAPTERS
+        .iter()
+        .find(|adapter| adapter.logo.is_some())
+        .expect("an adapter with a logo");
+    for (harness, name, logo) in [
+        ("recorder", "recorder", None),
+        (shipped.id, shipped.display_name, shipped.logo),
+    ] {
+        let mut params = registration(harness);
+        params["harness"] = json!(harness);
+        let registering = tokio::spawn({
+            let daemon = daemon.clone();
+            async move { daemon.command(7, "register", params).await }
+        });
+        // The registration, past the reports a binding also sends (working, its engine).
+        let frame = loop {
+            let frame: Value =
+                serde_json::from_str(core.recv().await.unwrap().to_text().unwrap()).unwrap();
+            if frame["method"] == "binding.register" {
+                break frame;
+            }
+            if !frame["id"].is_null() {
+                link.answer(json!({"jsonrpc":"2.0","id":frame["id"],"result":{}}))
+                    .await
+                    .unwrap();
+            }
+        };
+        assert_eq!(frame["params"]["harness"], harness);
+        assert_eq!(frame["params"]["agent"]["name"], name);
+        assert_eq!(
+            frame["params"]["agent"].get("logo").and_then(Value::as_str),
+            logo
+        );
+        link.answer(json!({"jsonrpc":"2.0","id":frame["id"],"result":{
+            "binding_id":format!("core-{harness}"),"epoch":0,
+            "initial_reply_context":{"session_id":format!("binding:core-{harness}"),"revision":0,"epoch":0,"thread_id":harness}
+        }})).await.unwrap();
+        registering.await.unwrap().unwrap();
+    }
+}

@@ -24,6 +24,11 @@ pub const HOME: crate::profile::AgentHome = crate::profile::AgentHome {
 pub const ADAPTER: super::Adapter = super::Adapter {
     id: "claude",
     display_name: "Claude Code",
+    // Claude Spark, from https://www.anthropic.com/press-kit (`Claude Spark - Clay.svg`), path data and colour unchanged.
+    // Rules (https://www.anthropic.com/legal/trademark-guidelines): no change to colour or proportion, clear space,
+    // no implied sponsorship. Trademark: Anthropic, PBC. Used to identify the integration; not an endorsement. The use
+    // is being confirmed with Anthropic: sidevoice/sidevoice-web#82.
+    logo: Some(include_str!("claude/logo.svg")),
     is_client: |client| super::client_name(client).contains("claude"),
     homes: &[HOME],
     programs: &registration::PROGRAMS,

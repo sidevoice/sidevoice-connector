@@ -617,6 +617,8 @@ impl HostAgents {
                             && !dismissed;
                         row["dismissed"] = json!(dismissed);
                         row["actionable"] = json!(actionable);
+                        // The agent's mark, from its adapter as it is now (the row names it by `label`).
+                        row["logo"] = crate::adapters::identity(id)["logo"].clone();
                         rows.push(row);
                     }
                 }

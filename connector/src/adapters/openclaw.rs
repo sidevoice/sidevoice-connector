@@ -59,6 +59,8 @@ pub(crate) const PROGRAMS: Programs = Programs {
 pub const ADAPTER: super::Adapter = super::Adapter {
     id: "openclaw",
     display_name: "OpenClaw",
+    // None: OpenClaw publishes no brand or trademark rules, and its code's MIT licence grants no use of its marks.
+    logo: None,
     is_client: |client| client.get("name").and_then(Value::as_str) == Some(CLIENT),
     homes: &[STATE_DIR],
     programs: &PROGRAMS,
