@@ -645,6 +645,29 @@ impl Facade {
         client: Value,
         client_caps: Value,
     ) -> Result<Value> {
+        // Several chats share this server and the call names none: the call itself may still tell which chat it is
+        // (`Harness::identify` on this tool call). That chat is the call's, joined or not; a call that says it is a
+        // chat but not which one fails with that error rather than falling to another chat.
+        let mut args = args;
+        if self.several_chats()
+            && !matches!(name, "voice_connect" | "voice_pair_device")
+            && args
+                .get("conversation")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            let env = |name: &str| std::env::var(name).ok();
+            let call = CallContext {
+                env: &env,
+                meta: &meta,
+                client: &client,
+                client_capabilities: &client_caps,
+                tool: Some(name),
+            };
+            if let Some(conversation) = self.registry.identify(&call)? {
+                args["conversation"] = json!(conversation.id);
+            }
+        }
         match name {
             "voice_connect" => {
                 let env = |name: &str| std::env::var(name).ok();
