@@ -1,7 +1,8 @@
 //! Sidevoice's entry in Grok Build 2.0: `grok mcp add|remove|list`, which edit `config.toml` in Grok's home. Grok merges
 //! the servers it also imports from `~/.cursor/mcp.json` and `~/.claude.json` by name, and `config.toml` wins (measured
 //! on 2.0.25), so this entry never loads twice next to Cursor's or Claude's, and connecting and disconnecting Grok
-//! leave those alone. It works with no `~/.cursor` at all.
+//! leave those alone. It works with no `~/.cursor` at all. Disconnecting Grok while Cursor's file still names Sidevoice
+//! leaves Grok loading Cursor's entry, which this reads as not connected.
 
 use super::Grok;
 use crate::adapters::markers::Root;
@@ -28,7 +29,7 @@ fn fallbacks(roots: &Roots) -> Vec<PathBuf> {
     vec![roots.home.join(".grok/bin").join(target::exe_name("grok"))]
 }
 
-/// Where only an installed Grok Build app is (its Windows install directory is not measured yet).
+/// Where only an installed Grok Build app is.
 pub(crate) const MARKERS: &[Marker] = &[
     Marker {
         os: "macos",
@@ -41,12 +42,6 @@ pub(crate) const MARKERS: &[Marker] = &[
         kind: "app_bundle",
         root: Root::Home,
         path: "Applications/Grok Build.app",
-    },
-    Marker {
-        os: "linux",
-        kind: "install_dir",
-        root: Root::Absolute,
-        path: "/usr/bin/grok-build",
     },
 ];
 
@@ -96,7 +91,7 @@ async fn entry(host: &dyn AgentHost, binary: Option<&str>) -> Result<Entry, Agen
     } else if ours["enabled"] != false
         && command == host.command()
         && args == host.args()
-        && env == host.mcp_env()
+        && env == server_env(host)
     {
         "connected"
     } else {
@@ -115,10 +110,21 @@ async fn entry(host: &dyn AgentHost, binary: Option<&str>) -> Result<Entry, Agen
 
 const REMOVE: [&str; 3] = ["mcp", "remove", "sidevoice"];
 
+/// The environment of the server Grok starts, which is minimal: this installation's, and Grok's home, which the server
+/// reads `active_sessions.json` from.
+fn server_env(host: &dyn AgentHost) -> BTreeMap<String, String> {
+    let mut env = host.mcp_env();
+    env.insert(
+        super::HOME.var.to_owned(),
+        cwd(host).to_string_lossy().into_owned(),
+    );
+    env
+}
+
 /// `mcp add` for this installation: its command, and the environment it runs with (an entry of ours is replaced).
 fn add_args(host: &dyn AgentHost) -> Vec<String> {
     let mut args = strings(&["mcp", "add", "sidevoice"]);
-    for (key, value) in host.mcp_env() {
+    for (key, value) in server_env(host) {
         args.push("-e".into());
         args.push(format!("{key}={value}"));
     }

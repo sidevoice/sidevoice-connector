@@ -38,38 +38,26 @@ fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// The endpoint of the Grok agent-host daemon whose command line is `args`: the `--listen` or `--socket` it names, else
-/// the Agents Window daemon's default socket. Only Grok's own: a socket under Grok's `home` or in a directory named for
-/// Grok, or a pipe of a `grok…` name, never Cursor's daemon, which is the
-/// same program.
+/// The endpoint of the Grok agent-host daemon whose command line is `args`: the `--listen` or `--socket` it names, when
+/// it is Grok's own (a socket under Grok's `home`, or a pipe of a `grok…` name). A daemon with no address listens where
+/// its environment says, and Cursor's, the same program, is never Grok's.
 pub fn listen_route(args: &[String], home: &Path) -> Option<OsString> {
     if !args.iter().any(|arg| arg.contains("agent-host")) {
         return None;
     }
     let address = args
         .windows(2)
-        .find(|pair| pair[0] == "--listen" || pair[0] == "--socket")
-        .map(|pair| pair[1].as_str());
-    let Some(address) = address else {
-        let default = home.join("agent-host-daemon/daemon.sock");
-        return default.exists().then(|| default.into_os_string());
-    };
+        .find(|pair| pair[0] == "--listen" || pair[0] == "--socket")?[1]
+        .as_str();
     if let Some(pipe) = address.strip_prefix("npipe://") {
         return pipe
             .starts_with("grok")
             .then(|| format!(r"\\.\pipe\{pipe}").into());
     }
     let path = Path::new(address.strip_prefix("unix://").unwrap_or(address));
-    // The connector's own process may not see a custom `GROK_HOME`: a directory named for Grok (`.grok`, or the
-    // `grok-<uid>` one a long home falls back to) is Grok's too.
-    let grok_dir = path.components().any(|part| {
-        part.as_os_str().to_str().is_some_and(|part| {
-            part.trim_start_matches('.')
-                .to_lowercase()
-                .starts_with("grok")
-        })
-    });
-    (canonical(path).starts_with(canonical(home)) || grok_dir).then(|| path.into())
+    canonical(path)
+        .starts_with(canonical(home))
+        .then(|| path.into())
 }
 
 /// One call of the daemon's service: its answer, or why there is none.
@@ -123,39 +111,53 @@ pub async fn sessions(route: &OsString) -> Result<Vec<Value>> {
         .unwrap_or_default())
 }
 
-/// Where the message `id` is in `session`: `Some(true)` still queued, `Some(false)` taken by the agent (the session's
-/// stored turns hold it), `None` unknown to the daemon or it did not answer.
-pub async fn delivery(route: &OsString, session: &str, id: &str) -> Option<bool> {
-    let queued = call(route, "ListQueuedTurns", &json!({"sessionId":session}))
-        .await
-        .ok()?;
-    if queued["turns"]
+/// Where each message of `ids` is in `session`: `Some(true)` still queued, `Some(false)` taken by the agent (the
+/// session's stored turns hold it), `None` unknown to the daemon (or it did not answer).
+pub async fn delivery(route: &OsString, session: &str, ids: &[&str]) -> Vec<Option<bool>> {
+    let request = json!({"sessionId":session});
+    let (Ok(queued), Ok(turns)) = (
+        call(route, "ListQueuedTurns", &request).await,
+        call(route, "ListSessionTurns", &request).await,
+    ) else {
+        return vec![None; ids.len()];
+    };
+    let queued: Vec<&str> = queued["turns"]
         .as_array()
         .into_iter()
         .flatten()
-        .any(|turn| {
+        .filter_map(|turn| {
             turn.pointer("/action/userMessageAction/userMessage/messageId")
                 .and_then(Value::as_str)
-                == Some(id)
         })
-    {
-        return Some(true);
-    }
+        .collect();
     // A turn's stored blobs carry the message id.
-    let turns = call(route, "ListSessionTurns", &json!({"sessionId":session}))
-        .await
-        .ok()?;
-    let stored = turns["page"]["blobs"].as_array()?.iter().any(|blob| {
-        blob["data"]
-            .as_str()
-            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
-            .is_some_and(|bytes| {
-                bytes
-                    .windows(id.len())
-                    .any(|window| window == id.as_bytes())
-            })
-    });
-    stored.then_some(false)
+    let stored: Vec<Vec<u8>> = turns["page"]["blobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|blob| {
+            base64::engine::general_purpose::STANDARD
+                .decode(blob["data"].as_str()?)
+                .ok()
+        })
+        .collect();
+    ids.iter()
+        .map(|id| {
+            if queued.contains(id) {
+                Some(true)
+            } else if !id.is_empty()
+                && stored.iter().any(|bytes| {
+                    bytes
+                        .windows(id.len())
+                        .any(|window| window == id.as_bytes())
+                })
+            {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -173,7 +175,7 @@ mod tests {
             listen_route(&cli, Path::new("/h/.grok")),
             Some("/h/.grok/agent-host/daemon-7.sock".into())
         );
-        let socket = words("node agent-host.cjs --socket /h/.grok/agent-host-daemon/daemon.sock");
+        let socket = words("node agent-host.cjs --socket /h/.grok/agent-host/daemon.sock");
         assert!(listen_route(&socket, Path::new("/h/.grok")).is_some());
         let desktop =
             words("node /u/cursor-agent-host/daemon.cjs --listen npipe://grok-build-desktop-a");

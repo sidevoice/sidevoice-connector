@@ -180,8 +180,10 @@ pub fn busy() {
                     .is_some_and(|text| text.contains(token))
         })
     };
-    let (first, second) = ("RT-BUSYONE", "RT-BUSYTWO");
-    world.speak(&thread, &format!("Reply with {first} via voice_say"));
+    // The first turn is the mock's `SLOW` one (8 s): long enough to be seen working and still working when the second
+    // message is spoken.
+    let (first, second) = ("SLOW-step", "RT-BUSYTWO");
+    world.speak(&thread, "SLOW");
     super::support::until("the first turn is working", 30, || {
         (working(&world) == Some(true)).then_some(())
     });
@@ -197,8 +199,11 @@ pub fn busy() {
     super::support::until("the second message is in the history", 30, || {
         history(second)
     });
-    // Queued behind the running first turn: the daemon has not handed it to the agent yet.
-    assert_ne!(history(second).unwrap()["status"], "read");
+    // Delivered into the busy conversation (not held back until it is idle, which would stay "pending"), and not yet
+    // read by the agent, which is still on the first turn.
+    super::support::until("the second message is delivered", 30, || {
+        (history(second)?["status"] == "delivered").then_some(())
+    });
     assert!(
         !said(first),
         "the second message was spoken after the first turn ended: the test proves nothing"
