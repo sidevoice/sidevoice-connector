@@ -10,7 +10,7 @@
 //! MCP server does not rejoin by itself (it has no call of its own to match): the agent calls `voice_connect`.
 //!
 //! Not covered: OpenClaw run without a Gateway (`openclaw chat`, `tui --local`, `agent --local`): nothing outside
-//! its process can reach it. A Gateway that keeps its token anywhere but `openclaw.json` (a SecretRef, an
+//! its process can reach it. A Gateway that keeps its token or password anywhere but `openclaw.json` (a SecretRef, an
 //! environment variable) is not read.
 
 use super::envelope;
@@ -245,7 +245,7 @@ fn is_joining(history: &Value) -> bool {
 /// One request to the Gateway at `port`, for the round-trip suite (tests/roundtrip): not the connector's API.
 #[cfg(feature = "test-support")]
 pub fn request(port: u16, token: &str, method: &str, params: Value) -> Result<Value> {
-    Link::open(port, Some(token))?.call(method, params)
+    Link::open(port, Some(("token", token)))?.call(method, params)
 }
 
 /// A connection to the Gateway, as a local operator (`client.mode` `backend` needs no device pairing on loopback).
@@ -255,7 +255,7 @@ struct Link {
 }
 
 impl Link {
-    /// The Gateway of this profile's OpenClaw: its port and token are in `openclaw.json`.
+    /// The Gateway of this profile's OpenClaw: its port and token or password are in `openclaw.json`.
     fn to_gateway(profile: &Profile) -> Result<Self> {
         let file = profile.agent_home(STATE_DIR.var).join("openclaw.json");
         let config: Value = serde_json::from_str(&read_profile_file(&file, 1 << 20)?)
@@ -267,16 +267,21 @@ impl Link {
                 .and_then(|port| u16::try_from(port).ok())
                 .context("gateway.port")?,
         };
-        let token = match &config["gateway"]["auth"]["token"] {
-            Value::Null => None,
-            Value::String(token) => Some(token.as_str()),
-            _ => bail!("the Gateway's token is not written in openclaw.json"),
+        // The Gateway checks the secret its `auth.mode` names: the password in password mode, the token otherwise.
+        let (kind, secret) = match config["gateway"]["auth"]["mode"].as_str() {
+            Some("password") => ("password", &config["gateway"]["auth"]["password"]),
+            _ => ("token", &config["gateway"]["auth"]["token"]),
         };
-        Self::open(port, token)
+        let auth = match secret {
+            Value::Null => None,
+            Value::String(secret) => Some((kind, secret.as_str())),
+            _ => bail!("the Gateway's {kind} is not written in openclaw.json"),
+        };
+        Self::open(port, auth)
     }
 
-    /// Connects to the Gateway at `127.0.0.1:port` and signs in with `token`.
-    fn open(port: u16, token: Option<&str>) -> Result<Self> {
+    /// Connects to the Gateway at `127.0.0.1:port` and signs in with `auth`, a `token` or a `password`.
+    fn open(port: u16, auth: Option<(&str, &str)>) -> Result<Self> {
         let stream =
             TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), LIMIT)?;
         stream.set_read_timeout(Some(LIMIT))?;
@@ -290,8 +295,8 @@ impl Link {
         let mut params = json!({"minProtocol":4,"maxProtocol":4,"role":"operator","scopes":["operator.read","operator.write"],
             "caps":[],"commands":[],"permissions":{},"userAgent":"sidevoice-connector",
             "client":{"id":"gateway-client","version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"mode":"backend"}});
-        if let Some(token) = token {
-            params["auth"] = json!({"token":token});
+        if let Some((kind, secret)) = auth {
+            params["auth"] = json!({ kind: secret });
         }
         link.call("connect", params)?;
         Ok(link)
@@ -574,35 +579,105 @@ mod tests {
         assert!(!is_joining(&json!({})));
     }
 
-    #[test]
-    fn the_gateway_is_found_in_openclaws_config() {
+    /// Reads `config` as `openclaw.json` in the state directory of a profile whose environment is `vars` (the home
+    /// directory is always set), puts a fake Gateway at the port the config names, and returns the `auth` that
+    /// `Link::to_gateway` sent in its connect frame, or the error it met.
+    fn auth_sent(config: &Value, state_dir: Option<&str>) -> Result<Value> {
         let scratch = crate::test_support::temp_dir("openclaw-config");
-        let profile = Profile::for_test(scratch.path(), &super::super::Registry::homes());
-        let file = profile.agent_home(STATE_DIR.var).join("openclaw.json");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        // Nothing listens at the port of a closed listener: reaching it is the error, after the config was read.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        for (config, says) in [
-            (
-                json!({"gateway":{"port":port,"auth":{"token":"t"}}}),
-                "refused",
-            ),
-            (
-                json!({"gateway":{"port":port,"auth":{"token":{"source":"env"}}}}),
-                "not written in openclaw.json",
-            ),
-            (json!({"gateway":{"port":"x"}}), "gateway.port"),
-        ] {
-            std::fs::write(&file, config.to_string()).unwrap();
-            let error = format!("{:#}", Link::to_gateway(&profile).err().unwrap()).to_lowercase();
-            assert!(
-                error.contains(says) || (says == "refused" && error.contains("connect")),
-                "{error}"
-            );
+        let root = scratch.path().canonicalize().unwrap();
+        let state = root.join(state_dir.unwrap_or("home/.openclaw"));
+        std::fs::create_dir_all(&state).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut config = config.clone();
+        if config["gateway"]["port"] == "listener" {
+            config["gateway"]["port"] = listener.local_addr().unwrap().port().into();
         }
+        std::fs::write(state.join("openclaw.json"), config.to_string()).unwrap();
+        let profile = Profile::from_vars(
+            |key| match key {
+                "HOME" | "USERPROFILE" => Some(root.join("home").into()),
+                "SIDEVOICE_DATA_DIR" => Some(root.join("data").into()),
+                "OPENCLAW_STATE_DIR" => state_dir.map(|_| state.clone().into()),
+                _ => None,
+            },
+            &[STATE_DIR],
+        )
+        .unwrap();
+        let gateway = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().ok()?;
+            let mut socket = tungstenite::accept(stream).ok()?;
+            socket.send(Message::text(r#"{"type":"event"}"#)).ok()?;
+            let frame: Value = serde_json::from_str(socket.read().ok()?.to_text().ok()?).ok()?;
+            let reply = json!({"type":"res","id":frame["id"],"ok":true,"payload":{}});
+            socket.send(Message::text(reply.to_string())).ok()?;
+            Some(frame["params"]["auth"].clone())
+        });
+        let linked = Link::to_gateway(&profile);
+        if linked.is_err() {
+            // Nothing was sent: free the fake Gateway, which waits for a client.
+            drop(TcpStream::connect(address));
+        }
+        let sent = gateway.join().unwrap();
+        linked.map(|_| sent.unwrap())
+    }
+
+    #[test]
+    fn each_gateway_auth_configuration_sends_what_the_gateway_checks() {
+        let auth = |auth: Value| json!({"gateway":{"port":"listener","auth":auth}});
+        for (config, expected) in [
+            (auth(json!({"token":"t"})), json!({"token":"t"})),
+            (
+                auth(json!({"mode":"token","token":"t"})),
+                json!({"token":"t"}),
+            ),
+            (
+                auth(json!({"mode":"password","password":"p"})),
+                json!({"password":"p"}),
+            ),
+            // The Gateway checks only the secret its mode names.
+            (
+                auth(json!({"mode":"password","token":"t","password":"p"})),
+                json!({"password":"p"}),
+            ),
+            (
+                auth(json!({"mode":"token","token":"t","password":"p"})),
+                json!({"token":"t"}),
+            ),
+            // No auth configured: nothing is sent.
+            (json!({"gateway":{"port":"listener"}}), Value::Null),
+            (auth(json!({"mode":"none"})), Value::Null),
+        ] {
+            assert_eq!(auth_sent(&config, None).unwrap(), expected, "{config}");
+        }
+    }
+
+    #[test]
+    fn openclaw_json_is_read_from_the_default_home_or_the_state_dir_variable() {
+        let config = json!({"gateway":{"port":"listener","auth":{"token":"t"}}});
+        for state_dir in [None, Some("elsewhere")] {
+            let sent = auth_sent(&config, state_dir).unwrap();
+            assert_eq!(sent, json!({"token":"t"}), "{state_dir:?}");
+        }
+    }
+
+    #[test]
+    fn a_secret_the_config_does_not_hold_as_plain_text_is_refused_at_once() {
+        let reference = json!({"source":"env","provider":"default","id":"OPENCLAW_GATEWAY_TOKEN"});
+        for (auth, says) in [
+            (json!({"token":reference}), "token is not written"),
+            (
+                json!({"mode":"password","password":reference}),
+                "password is not written",
+            ),
+            (json!({"token":7}), "token is not written"),
+        ] {
+            let config = json!({"gateway":{"port":1,"auth":auth}});
+            let error = format!("{:#}", auth_sent(&config, None).unwrap_err());
+            assert!(error.contains(says), "{error}");
+        }
+        let config = json!({"gateway":{"port":"x"}});
+        let error = format!("{:#}", auth_sent(&config, None).unwrap_err());
+        assert!(error.contains("gateway.port"), "{error}");
     }
 }
