@@ -114,25 +114,76 @@ async fn session(route: &OsString, id: &str) -> Option<Value> {
         .find(|session| session["sessionId"] == id)
 }
 
-/// The one session of the daemon running a turn in `cwd`: the join call is made inside a turn, and the daemon, in a
-/// shared one or the Agents Window's, serves every window and lists the sessions of past ones too.
+/// `text` with its `%XX` escapes decoded.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[at], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A workspace path as a folder: the daemon may give a plain path or a `file://` URI.
+fn folder(path: &str) -> std::path::PathBuf {
+    let plain = path.strip_prefix("file://").map(|rest| {
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        percent_decoded(rest)
+    });
+    canonical(Path::new(plain.as_deref().unwrap_or(path)))
+}
+
+fn paths(session: &Value) -> Vec<&str> {
+    session["workspace"]["workspacePaths"]
+        .as_array()
+        .map(|paths| paths.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// The one session of the daemon running the turn that makes the join call: the one running in `cwd`, else, when the
+/// daemon starts this server elsewhere (the Agents Window's does, in its own folder), the only one running. The daemon
+/// serves every window and lists the sessions of past ones too.
 fn running_in(listed: &[Value], cwd: &Path) -> Result<String> {
     let cwd = canonical(cwd);
-    let mut here = listed.iter().filter(|session| {
-        session["status"] == RUNNING
-            && session["workspace"]["workspacePaths"]
-                .as_array()
-                .is_some_and(|paths| {
-                    paths.iter().any(|path| {
-                        path.as_str().map(|path| canonical(Path::new(path))) == Some(cwd.clone())
-                    })
-                })
-    });
-    match (here.next(), here.next()) {
-        (Some(only), None) => Ok(only["sessionId"].as_str().unwrap_or_default().to_owned()),
-        (None, _) => bail!("Grok has no running turn in this folder to tell which conversation this is"),
+    let running: Vec<&Value> = listed
+        .iter()
+        .filter(|session| session["status"] == RUNNING)
+        .collect();
+    let here: Vec<&Value> = running
+        .iter()
+        .copied()
+        .filter(|session| paths(session).into_iter().any(|path| folder(path) == cwd))
+        .collect();
+    let id = |session: &Value| session["sessionId"].as_str().unwrap_or_default().to_owned();
+    match (here.as_slice(), running.as_slice()) {
+        ([only], _) | ([], [only]) => Ok(id(only)),
+        ([], []) => bail!("Grok has no running turn in this folder to tell which conversation this is"),
         _ => bail!("Grok has several turns running in this folder: Sidevoice cannot tell which conversation this is"),
     }
+}
+
+/// What the daemon listed when no conversation could be told: each session's status and folders, never its messages,
+/// and the folder this server runs in.
+fn log_listed(listed: &[Value], cwd: &Path) {
+    let sessions: Vec<String> = listed
+        .iter()
+        .map(|session| format!("{} {:?}", session["status"].as_str().unwrap_or("?"), paths(session)))
+        .collect();
+    tracing::info!(cwd = %cwd.display(), sessions = ?sessions, "no Grok conversation could be told from the daemon's sessions");
 }
 
 impl Harness for Sessions {
@@ -165,7 +216,10 @@ impl Harness for Sessions {
             Some(id) => id,
             None => {
                 let listed = block(sessions(&route))??;
-                running_in(&listed, &std::env::current_dir()?)?
+                {
+                    let cwd = std::env::current_dir()?;
+                    running_in(&listed, &cwd).inspect_err(|_| log_listed(&listed, &cwd))?
+                }
             }
         };
         Ok(Some(Conversation {
@@ -290,6 +344,35 @@ mod tests {
             session("b", RUNNING, "/work"),
         ];
         assert!(running_in(&two, Path::new("/work")).is_err());
+    }
+
+    #[test]
+    fn a_file_uri_names_the_folder_percent_decoded() {
+        let listed = [
+            session("now", RUNNING, "file:///my%20work"),
+            session("other", IDLE, "/my work"),
+        ];
+        assert_eq!(running_in(&listed, Path::new("/my work")).unwrap(), "now");
+        let two = [session("a", RUNNING, "file:///w"), session("b", RUNNING, "/w")];
+        assert!(running_in(&two, Path::new("/w")).is_err());
+    }
+
+    #[test]
+    fn the_only_running_turn_is_the_conversation_when_none_is_in_the_folder() {
+        let one = [session("old", IDLE, "/a"), session("now", RUNNING, "/b")];
+        assert_eq!(running_in(&one, Path::new("/")).unwrap(), "now");
+        let bare = json!({"sessionId":"x","status":RUNNING,"workspace":{}});
+        assert_eq!(running_in(&[bare], Path::new("/")).unwrap(), "x");
+        let two = [session("a", RUNNING, "/a"), session("b", RUNNING, "/b")];
+        let error = running_in(&two, Path::new("/")).unwrap_err().to_string();
+        assert!(error.contains("several turns"));
+    }
+
+    #[test]
+    fn the_failure_log_lists_status_and_folders_but_no_text() {
+        let mut listed = session("a", RUNNING, "/a");
+        listed["title"] = json!("secret words");
+        log_listed(&[listed], Path::new("/"));
     }
 
     #[test]
