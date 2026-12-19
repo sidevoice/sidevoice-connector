@@ -25,7 +25,8 @@ impl super::Foreign for Os {
 
     // Both: the peer's credentials are what the kernel vouches for at this connection (a file can be swapped after
     // it is judged); the file is what the route names, refused when another user owns it whoever serves it. A route
-    // may be a symlink (Codex's control socket is one): the link and what it resolves to must both be this user's.
+    // may be a symlink (a server may publish its socket through a link): the link and what it resolves to must both be
+    // this user's.
     fn served_by_this_user(route: &OsStr, stream: &ForeignStream) -> io::Result<bool> {
         let user = UserId::current();
         Ok(owned_socket(Path::new(route), |path| user.owns_path(path))?
@@ -80,6 +81,17 @@ mod tests {
         let target = std::fs::canonicalize(&socket).unwrap();
         // The link is this user's; only the socket it resolves to is someone else's.
         assert!(!owned_socket(&link, |path| Ok(path != target)).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_symlink_another_user_owns_is_refused_even_to_this_users_socket() {
+        let dir = private_dir();
+        let socket = PathBuf::from(Endpoint::new(dir.path(), "real").to_string());
+        let _listener = Channels::listen(&socket.to_str().unwrap().parse().unwrap()).unwrap();
+        let link = dir.path().join("link.sock");
+        std::os::unix::fs::symlink(&socket, &link).unwrap();
+        // The socket it resolves to is this user's; only the link is someone else's.
+        assert!(!owned_socket(&link, |path| Ok(path != link.as_path())).unwrap());
     }
 
     #[test]
