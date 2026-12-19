@@ -190,7 +190,16 @@ fn script(request: &Request, done: &mut HashSet<String>, sleep: impl Fn(Duration
             }
             _ => continue,
         };
-        if let Some(tool) = tool(name) {
+        // Grok 2.0 shows the model no MCP tool of its own: one `CallMcpTool` takes the server, the tool and its arguments.
+        let call = match (tool(name), tool("CallMcpTool")) {
+            (Some(tool), _) => Some((tool, args)),
+            (None, Some(tool)) => Some((
+                tool,
+                json!({"server":"sidevoice","toolName":name,"description":"voice","arguments":args}),
+            )),
+            _ => None,
+        };
+        if let Some((tool, args)) = call {
             done.insert(key);
             sleep(wait);
             return Reply::Call { tool, args };

@@ -20,6 +20,7 @@ mod support;
 mod claude;
 mod codex;
 mod driver;
+mod grok;
 mod mock;
 
 #[test]
@@ -33,4 +34,18 @@ fn claude_code() {
 #[ignore = "needs the pinned core and a Codex CLI: see the header"]
 fn codex() {
     driver::run(&codex::Codex);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs the pinned core and Grok Build 2.0: see the header"]
+fn grok_build() {
+    driver::run(&grok::Grok);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs the pinned core, Grok Build 2.0 and tmux: see the header"]
+fn grok_build_busy() {
+    grok::busy();
 }

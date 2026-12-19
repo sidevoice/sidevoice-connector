@@ -3,6 +3,7 @@ pub mod bench;
 pub mod claude;
 pub mod codex;
 pub mod cursor;
+pub mod grok;
 mod harness;
 pub mod health;
 mod http;
@@ -75,7 +76,8 @@ pub(crate) fn prepare_pull_page(result: &mut Value, after: u64) -> Result<()> {
 }
 
 /// The agents whose conversations Sidevoice joins.
-pub const SUPPORTED: &str = "Claude Code, Codex (the CLI and the desktop app) and Cursor";
+pub const SUPPORTED: &str =
+    "Claude Code, Codex (the CLI and the desktop app), Grok Build and Cursor";
 
 /// Why a call could not be tied to a conversation, naming the agent that made it (from its MCP client info), and
 /// which agents Sidevoice joins.
@@ -465,7 +467,7 @@ mod tests {
         );
         assert!(unidentified(None).contains("the agent did not say who it is"));
         for text in [codex, other] {
-            assert!(text.ends_with("Sidevoice joins conversations of Claude Code, Codex (the CLI and the desktop app) and Cursor."), "{text}");
+            assert!(text.ends_with("Sidevoice joins conversations of Claude Code, Codex (the CLI and the desktop app), Grok Build and Cursor."), "{text}");
             assert!(!text.contains("SIDEVOICE_"), "{text}");
         }
     }
