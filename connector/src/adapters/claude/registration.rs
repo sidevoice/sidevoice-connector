@@ -51,6 +51,20 @@ const MARKERS: &[Marker] = &[
         root: Root::Absolute,
         path: "/usr/local/bin/claude",
     },
+    // The desktop app, whose Code tab is Claude Code: it downloads its own copy (`binary::fallbacks`) the first time
+    // the tab is opened.
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Absolute,
+        path: "/Applications/Claude.app",
+    },
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Home,
+        path: "Applications/Claude.app",
+    },
     Marker {
         os: "linux",
         kind: "install_file",
@@ -262,11 +276,16 @@ impl Registration for Claude {
         Box::pin(async move {
             let program = host.find_program(&PROGRAMS);
             let entry = self.registration_state(host, program.as_deref()).await?;
+            let installed = installed(host.profile(), program.as_deref(), MARKERS);
+            let mut warnings: Vec<Warning> = inbound_warning(host.profile()).into_iter().collect();
+            if program.is_none() && installed.contains(&"app_bundle") {
+                warnings.push(code_not_downloaded());
+            }
             Ok(RegistrationState {
-                installed: installed(host.profile(), program.as_deref(), MARKERS),
+                installed,
                 registered: Registered::from_name(&entry.registration),
                 automatic: program.is_some(),
-                warnings: inbound_warning(host.profile()).into_iter().collect(),
+                warnings,
                 launch: entry.launch,
                 program,
             })
@@ -301,6 +320,18 @@ fn strings_of(value: Option<&Value>) -> Option<Vec<String>> {
             .iter()
             .map(|item| item.as_str().map(str::to_owned))
             .collect(),
+    }
+}
+
+/// The desktop app is here but has not downloaded Claude Code yet: it does so the first time its Code tab is opened,
+/// and Sidevoice registers with that copy.
+fn code_not_downloaded() -> Warning {
+    Warning {
+        level: Level::NeedsAttention,
+        code: "claude.code-not-downloaded",
+        message: "The Claude app has not downloaded Claude Code yet. Open its Code tab once; Sidevoice then registers \
+                  itself with the copy the app keeps."
+            .into(),
     }
 }
 
@@ -539,6 +570,26 @@ mod tests {
             write(&target, config.to_string().as_bytes());
             assert_eq!(state(&host, Some("/nowhere/claude")).await, expected);
         }
+    }
+
+    /// A Mac with the desktop app and no Claude Code yet is found installed, and the person is told to open the Code
+    /// tab once; the app's bundle marks nothing on another OS.
+    #[tokio::test]
+    async fn the_desktop_app_without_its_copy_asks_for_the_code_tab_once() {
+        let scratch = crate::test_support::temp_dir("claude-desktop-only");
+        let (profile, _) = profile(&scratch, false, true);
+        fs::create_dir_all(profile.home.join("Applications/Claude.app")).unwrap();
+        let found = Claude.state(&TestHost(profile)).await.unwrap();
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(found.installed.contains(&"app_bundle"), mac);
+        assert_eq!(
+            found
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "claude.code-not-downloaded"),
+            mac
+        );
+        assert!(!found.automatic);
     }
 
     async fn state(host: &TestHost, binary: Option<&str>) -> String {
