@@ -8,14 +8,20 @@
 //!   the message's `[sidevoice ...]` tag line;
 //! - `SLOW`: wait [`SLOW`], then call `voice_say` with `SLOW-step`: a turn that stays busy while a message is injected;
 //! - `JOIN`: call `voice_connect`;
-//! - `FLOOD` (chat completions only): a long text, streamed word by word, to fill an agent's event buffer;
 //! - anything else, and every request without those tools (title generation, quota probes): the text `mock reply`.
 //!
-//! A new harness whose agent speaks one of the three APIs needs nothing here. A fourth API is one `parse_*` and one
-//! `render_*` function and a line in [`route`].
+//! The mock also records how each `RT-<token>` first reached the model: [`Route::Steered`] when the request that
+//! carries it continues the turn that was running (what came right before it is the turn's own tool call or result,
+//! or the person's prompt: the message was added to the running turn), [`Route::Queued`] when it opens a new turn
+//! (what came right before it is the agent's final answer). That is the proof of steer against queue, for any harness
+//! and independent of what the harness logs.
+//!
+//! A new harness whose agent speaks one of the three APIs needs nothing here: what is particular to its agent (how it
+//! names a tool call, a scripted reply of its own) is its own file's [`Hooks`], set with [`Mock::hooks`]. A fourth API
+//! is one `parse_*` and one `render_*` function and a line in [`route`].
 
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,16 +31,43 @@ use std::time::Duration;
 /// How long a `SLOW` turn stays busy.
 pub const SLOW: Duration = Duration::from_secs(8);
 
-/// A reply of many streamed words: more frames than Hermes's replay buffer holds (512).
-static FLOOD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| "word ".repeat(700));
-
 /// How long any answer takes: a turn must last longer than the test's polling to be seen working.
 const THINK: Duration = Duration::from_millis(1500);
+
+/// What a harness may change in the script, from its own file (`world.mock.hooks(..)`, before it starts its CLI). The
+/// default is the plain script.
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    /// The tool call the model makes for the script's `name` and `args`: the agent's name for it and its arguments, for
+    /// an agent that reaches MCP tools through a tool of its own. Default: the same name and arguments.
+    pub wrap: fn(&str, Value) -> (String, Value),
+    /// The text the model streams instead of the script's for the person's `words`, in chunks, when they hold none of
+    /// the script's own. Default: none.
+    pub text: fn(&str) -> Option<Vec<String>>,
+}
+
+impl Default for Hooks {
+    fn default() -> Self {
+        Self {
+            wrap: |name, args| (name.to_owned(), args),
+            text: |_| None,
+        }
+    }
+}
+
+/// How a message reached the model: added to the turn that was running, or held for a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Steered,
+    Queued,
+}
 
 pub struct Mock {
     /// `http://127.0.0.1:<port>`: the APIs' root, without `/v1`.
     pub url: String,
     stop: Arc<AtomicBool>,
+    routes: Arc<Mutex<HashMap<String, Route>>>,
+    hooks: Arc<Mutex<Hooks>>,
 }
 
 impl Mock {
@@ -46,23 +79,44 @@ impl Mock {
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let done = Arc::new(Mutex::new(HashSet::new()));
+        let routes = Arc::new(Mutex::new(HashMap::new()));
+        let hooks = Arc::new(Mutex::new(Hooks::default()));
+        let hooks_in = hooks.clone();
+        let routes_in = routes.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         std::thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let done = done.clone();
+                        let (done, routes, hooks) =
+                            (done.clone(), routes_in.clone(), hooks_in.clone());
                         std::thread::spawn(move || {
                             let _ = stream.set_nonblocking(false);
-                            let _ = serve(stream, &done);
+                            let _ = serve(stream, &done, &routes, &hooks);
                         });
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             }
         });
-        Self { url, stop }
+        Self {
+            url,
+            stop,
+            routes,
+            hooks,
+        }
+    }
+
+    #[allow(dead_code)] // called by the harnesses whose agent needs it
+    /// The harness's own hooks, for the requests from now on.
+    pub fn hooks(&self, hooks: Hooks) {
+        *self.hooks.lock().unwrap() = hooks;
+    }
+
+    /// How `token` first reached the model, once a request has carried it.
+    pub fn route(&self, token: &str) -> Option<Route> {
+        self.routes.lock().unwrap().get(token).copied()
     }
 }
 
@@ -77,17 +131,47 @@ struct Request {
     model: String,
     user_text: String,
     tools: Vec<String>,
+    /// The whole history, in order.
+    items: Vec<Item>,
+}
+
+/// One message of a request's history: its text, and whether it is the agent's answer with no tool call (a turn's end).
+struct Item {
+    text: String,
+    answer: bool,
+}
+
+/// Records the route of each token the first time it shows in a request's history.
+fn record_routes(items: &[Item], routes: &Mutex<HashMap<String, Route>>) {
+    let mut routes = routes.lock().unwrap();
+    for (at, item) in items.iter().enumerate() {
+        let mut rest = item.text.as_str();
+        while let Some(found) = token(rest) {
+            let route = if at > 0 && items[at - 1].answer {
+                Route::Queued
+            } else {
+                Route::Steered
+            };
+            routes.entry(found.clone()).or_insert(route);
+            rest = &rest[rest.find(&found).unwrap() + found.len()..];
+        }
+    }
 }
 
 /// A reply as the API's wire writes it: its content type and body.
 type Render = fn(&str, &Reply) -> (&'static str, String);
 
 enum Reply {
-    Text(&'static str),
+    Text(Vec<String>),
     Call { tool: String, args: Value },
 }
 
-fn serve(mut stream: TcpStream, done: &Mutex<HashSet<String>>) -> std::io::Result<()> {
+fn serve(
+    mut stream: TcpStream,
+    done: &Mutex<HashSet<String>>,
+    routes: &Mutex<HashMap<String, Route>>,
+    hooks: &Mutex<Hooks>,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -125,7 +209,9 @@ fn serve(mut stream: TcpStream, done: &Mutex<HashSet<String>>) -> std::io::Resul
         request.tools.len(),
         request.user_text.chars().take(160).collect::<String>()
     );
-    let (reply, wait) = script(&request, &mut done.lock().unwrap());
+    record_routes(&request.items, routes);
+    let hooks = *hooks.lock().unwrap();
+    let (reply, wait) = script(&request, &mut done.lock().unwrap(), hooks);
     std::thread::sleep(wait); // the lock is not held: a slow turn must not hold up the agent's other requests
     let (content_type, text) = render(&request.model, &reply);
     respond(&mut stream, content_type, &text)
@@ -143,7 +229,7 @@ fn respond(stream: &mut TcpStream, content_type: &str, body: &str) -> std::io::R
 /// arrived during a turn to the one it is in), each starting with its `[sidevoice ...]` tag line, and every request
 /// repeats the history: `done` holds the messages already answered (by `message_id`), so each is answered once.
 /// Returns the reply and how long to wait before sending it.
-fn script(request: &Request, done: &mut HashSet<String>) -> (Reply, Duration) {
+fn script(request: &Request, done: &mut HashSet<String>, hooks: Hooks) -> (Reply, Duration) {
     let tool = |suffix: &str| {
         request
             .tools
@@ -176,9 +262,11 @@ fn script(request: &Request, done: &mut HashSet<String>) -> (Reply, Duration) {
         let number = |name: &str| field(name).and_then(|value| value.parse::<u64>().ok());
         let say = |said: &str| json!({"text": said, "session_id": field("session_id"), "revision": number("revision"), "epoch": number("epoch")});
         let words = message.split_once(']').map_or(message, |(_, words)| words); // the person's words, not the tag line
-        if token(words).is_none() && words.contains("FLOOD") {
-            done.insert(key);
-            return (Reply::Text(FLOOD.as_str()), Duration::ZERO);
+        if token(words).is_none() {
+            if let Some(chunks) = (hooks.text)(words) {
+                done.insert(key);
+                return (Reply::Text(chunks), Duration::ZERO);
+            }
         }
         let (name, args, wait) = match (token(words), words) {
             (Some(token), _) => ("voice_say", say(&token), THINK),
@@ -186,19 +274,13 @@ fn script(request: &Request, done: &mut HashSet<String>) -> (Reply, Duration) {
             (None, words) if words.contains("JOIN") => ("voice_connect", json!({}), Duration::ZERO),
             _ => continue,
         };
-        if let Some(tool) = tool(name) {
+        let (name, args) = (hooks.wrap)(name, args);
+        if let Some(tool) = tool(&name) {
             done.insert(key);
-            return (Reply::Call { tool, args }, wait);
-        }
-        // Hermes defers MCP tools behind a `tool_call` bridge: the call is named `mcp__<server>__<tool>` inside it.
-        if let Some(tool) = tool("tool_call") {
-            done.insert(key);
-            let args =
-                json!({"calls":[{"name":format!("mcp__sidevoice__{name}"),"arguments":args}]});
             return (Reply::Call { tool, args }, wait);
         }
     }
-    (Reply::Text("mock reply"), Duration::ZERO)
+    (Reply::Text(vec!["mock reply".into()]), Duration::ZERO)
 }
 
 /// The first `RT-<token>` of `text`.
@@ -236,6 +318,18 @@ fn last_user(items: &Value, is_user: impl Fn(&Value) -> bool) -> String {
         .unwrap_or_default()
 }
 
+fn items(history: &Value, answer: impl Fn(&Value) -> bool) -> Vec<Item> {
+    history
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| Item {
+            text: text_of(&item["content"]),
+            answer: answer(item),
+        })
+        .collect()
+}
+
 fn names(tools: &Value, pointer: &str) -> Vec<String> {
     tools
         .as_array()
@@ -271,6 +365,12 @@ fn parse_anthropic(body: &Value) -> Request {
         model: model_of(body),
         user_text: told.join("\n"),
         tools: names(&body["tools"], "/name"),
+        items: items(&body["messages"], |m| {
+            m["role"] == "assistant"
+                && !m["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"))
+        }),
     }
 }
 
@@ -283,7 +383,7 @@ fn render_anthropic(model: &str, reply: &Reply) -> (&'static str, String) {
     let (block, delta, stop) = match reply {
         Reply::Text(text) => (
             json!({"type":"text","text":""}),
-            json!({"type":"text_delta","text":text}),
+            json!({"type":"text_delta","text":text.concat()}),
             "end_turn",
         ),
         Reply::Call { tool, args } => (
@@ -319,6 +419,9 @@ fn parse_responses(body: &Value) -> Request {
         model: model_of(body),
         user_text: last_user(&body["input"], |item| item["role"] == "user"),
         tools: responses_tools(&body["tools"]),
+        items: items(&body["input"], |item| {
+            item["type"] == "message" && item["role"] == "assistant"
+        }),
     }
 }
 
@@ -345,7 +448,7 @@ fn render_responses(model: &str, reply: &Reply) -> (&'static str, String) {
     let event = |name: &str, data: Value| format!("event: {name}\ndata: {data}\n\n");
     let item = match reply {
         Reply::Text(text) => {
-            json!({"type":"message","role":"assistant","id":"msg_mock","content":[{"type":"output_text","text":text}]})
+            json!({"type":"message","role":"assistant","id":"msg_mock","content":[{"type":"output_text","text":text.concat()}]})
         }
         Reply::Call { tool, args } => {
             let (namespace, name) = tool
@@ -379,6 +482,9 @@ fn parse_chat(body: &Value) -> Request {
         model: model_of(body),
         user_text: last_user(&body["messages"], |m| m["role"] == "user"),
         tools: names(&body["tools"], "/function/name"),
+        items: items(&body["messages"], |m| {
+            m["role"] == "assistant" && m["tool_calls"].is_null()
+        }),
     }
 }
 
@@ -391,10 +497,8 @@ fn render_chat(model: &str, reply: &Reply) -> (&'static str, String) {
     };
     let mut out = match reply {
         Reply::Text(text) => {
-            // FLOOD streams word by word; any other text is one chunk.
-            let flood = *text == FLOOD.as_str();
-            text.split_inclusive(|c| flood && c == ' ')
-                .map(|word| chunk(json!({"role":"assistant","content":word}), None))
+            text.iter()
+                .map(|part| chunk(json!({"role":"assistant","content":part}), None))
                 .collect::<String>()
                 + &chunk(json!({}), Some("stop"))
         }

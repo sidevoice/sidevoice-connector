@@ -9,7 +9,8 @@
 //! `SIDEVOICE_TEST_HERMES`: the `hermes` program (default: on `PATH`). Needs Hermes with its `mcp` extra.
 #![cfg(unix)]
 
-use super::driver::{World, MODEL};
+use super::driver::{self, World, MODEL};
+use super::mock::Hooks;
 use super::support::{private_dir, Process};
 use serde_json::json;
 use sidevoice_connector::adapters::hermes::Gateway;
@@ -20,6 +21,18 @@ use std::process::Stdio;
 const LISTEN: &str = "127.0.0.1:40210";
 
 pub fn join(world: &World) -> (String, Box<dyn Any>) {
+    // Tool Search hides the MCP tools behind `tool_call`; FLOOD is more streamed words than the gateway's replay buffer (512).
+    world.mock.hooks(Hooks {
+        wrap: |name, args| {
+            let call = json!({"calls": [{"name": format!("mcp__sidevoice__{name}"), "arguments": args}]});
+            ("tool_call".into(), call)
+        },
+        text: |words| {
+            words
+                .contains("FLOOD")
+                .then(|| "word ".repeat(700).split_inclusive(' ').map(Into::into).collect())
+        },
+    });
     let program = std::env::var_os("SIDEVOICE_TEST_HERMES")
         .map(Into::into)
         .unwrap_or_else(|| {
@@ -112,4 +125,10 @@ async fn submit(client: &mut Gateway, session: &str, text: &str) {
         )
         .await
         .unwrap();
+}
+
+#[test]
+#[ignore = "needs the pinned core and a Hermes Agent: see the header of main.rs"]
+fn hermes() {
+    driver::run("hermes", join);
 }
