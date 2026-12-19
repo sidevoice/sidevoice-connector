@@ -2710,6 +2710,38 @@ pub(crate) mod tests {
         assert!(advised(&third, id), "{third}");
     }
 
+    #[tokio::test]
+    async fn an_agent_warning_reaches_the_advice() {
+        let _turn = crate::agents::tests::agent_env().await;
+        let fixture = Fixture::new("agents-warning");
+        let profile = &fixture.profile;
+        let id = crate::adapters::Registry::with_warning(profile);
+        let program = fixture
+            .scratch
+            .path()
+            .join(target::exe_name("agent-program"));
+        crate::test_support::stand_in::make(&program, &json!({"play": id}));
+        let _installed = crate::agents::tests::EnvGuard::set(
+            &format!("SIDEVOICE_{}_BIN", id.to_ascii_uppercase()),
+            program.as_os_str(),
+        );
+        let by_path = HostAgents::new(profile.clone()).unwrap();
+        let connected = by_path.handle("agents.connect", json!({"id": id})).await;
+        assert!(connected.get("error").is_none(), "{connected}");
+        let package = fixture.package("1.0.0", "a");
+        let runtime = fixture.runtime();
+        let answer = install(profile, &package, AGENTS, &runtime).await.unwrap();
+        assert_eq!(answer["agents"][id]["outcome"], "registered", "{answer}");
+        assert!(
+            !answer["agents"][id]["warnings"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{answer}"
+        );
+        assert!(advised(&answer, id), "{answer}");
+    }
+
     #[test]
     fn the_offer_is_made_only_to_a_person_at_a_terminal() {
         let ci = |value: &str| Some(std::ffi::OsString::from(value));

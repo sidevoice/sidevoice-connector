@@ -171,6 +171,8 @@ pub enum Limit {
     NoRoute(String),
     /// The agent's own settings hold or refuse messages from other processes.
     InboundBlockedByPermissions { reason: String, remedy: String },
+    /// The agent has not yet recorded which of its chats this conversation is.
+    ChatNotFound,
     /// The way in cannot be found or opened now (its record is gone, its token is missing); it may come back.
     Unreachable(String),
     /// The way in failed this time; trying again may work.
@@ -183,6 +185,7 @@ impl Limit {
         match self {
             Self::NoRoute(_) => "no_route",
             Self::InboundBlockedByPermissions { .. } => "inbound_blocked_by_permissions",
+            Self::ChatNotFound => "chat_not_found",
             Self::Unreachable(_) => "unreachable",
             Self::Failed(_) => "failed",
         }
@@ -193,6 +196,7 @@ impl Limit {
         match self {
             Self::NoRoute(why) | Self::Unreachable(why) | Self::Failed(why) => why.clone(),
             Self::InboundBlockedByPermissions { reason, remedy } => format!("{reason} {remedy}"),
+            Self::ChatNotFound => "waiting for the agent to record this chat's join call".into(),
         }
     }
 }
@@ -293,6 +297,18 @@ impl Registry {
     #[cfg(test)]
     pub fn with_stand_in() -> &'static str {
         "codex"
+    }
+
+    /// A harness whose state warns once `profile`'s agent home is set up as this writes it: for tests.
+    #[cfg(test)]
+    pub fn with_warning(profile: &Profile) -> &'static str {
+        let home = profile.agent_home(super::claude::HOME.var);
+        std::fs::write(
+            home.join("settings.json"),
+            r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+        )
+        .unwrap();
+        "claude"
     }
 
     /// Prefixes of conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
