@@ -10,7 +10,6 @@ mod state_db;
 
 pub use engine::engine;
 pub use harness::Chats;
-pub(crate) use registration::registration_state;
 
 /// Cursor, as Sidevoice is installed in it (its [`Registration`](super::registration::Registration)).
 #[derive(Default)]

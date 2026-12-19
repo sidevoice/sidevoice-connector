@@ -82,6 +82,7 @@ interprocess = { version = "2.4", features = ["tokio"] }
 # Grok Build's agent-host daemon speaks Connect (JSON) over HTTP/2 on such an endpoint (src/adapters/grok/daemon.rs):
 # the hyper project's HTTP/2 client, and its `http` request type.
 h2 = "0.4"
+base64 = "0.23"
 http = "1"
 
 [features]

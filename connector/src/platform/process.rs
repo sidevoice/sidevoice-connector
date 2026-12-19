@@ -95,6 +95,20 @@ pub trait Process {
         )
     }
 
+    /// The command line of `pid` as its argument list, when it is this user's process.
+    fn arguments(pid: u32) -> Option<Vec<String>> {
+        let pid = Pid::from_u32(pid);
+        let system = read(ProcessesToUpdate::Some(&[pid]));
+        let process = system.process(pid).filter(|process| ours(process))?;
+        Some(
+            process
+                .cmd()
+                .iter()
+                .map(|part| part.to_string_lossy().into_owned())
+                .collect(),
+        )
+    }
+
     /// The process that started `pid`.
     fn parent(pid: u32) -> Option<u32> {
         let pid = Pid::from_u32(pid);

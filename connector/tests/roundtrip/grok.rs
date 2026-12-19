@@ -1,7 +1,7 @@
 //! Grok Build 2.0: its interactive TUI, which runs the conversation in an agent-host daemon of its own (the daemon the
 //! connector sends into). The TUI runs in a tmux session, where the test types into it as a person does. The model
-//! API is the mock's chat completions, set as Grok's only model in its private home; the connector's server is found
-//! by Grok in `~/.cursor/mcp.json`.
+//! API is the mock's chat completions, set as Grok's only model in its private home; the connector registers its
+//! server with `grok mcp add` (`config.toml` in that home).
 //!
 //! Unix only: Grok's daemon listens at a named pipe on Windows, which this test does not drive.
 //!
@@ -36,13 +36,6 @@ impl Route for Grok {
                 model = self.model(),
                 url = world.mock.url
             ),
-        )
-        .unwrap();
-        // Grok reads `~/.cursor/mcp.json`, and no other directory for it; the connector writes Cursor's configuration
-        // directory, which the profile keeps elsewhere.
-        std::os::unix::fs::symlink(
-            world.profile.root.join("cursor/config"),
-            world.profile.root.join("home/.cursor"),
         )
         .unwrap();
         world.register("grok", program.parent().unwrap());
@@ -193,6 +186,19 @@ pub fn busy() {
         (working(&world) == Some(true)).then_some(())
     });
     world.speak(&thread, &format!("Reply with {second} via voice_say"));
+    let history = |token: &str| {
+        world.history(&thread).into_iter().find(|row| {
+            row["role"] == "user"
+                && row["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(token))
+        })
+    };
+    super::support::until("the second message is in the history", 30, || {
+        history(second)
+    });
+    // Queued behind the running first turn: the daemon has not handed it to the agent yet.
+    assert_ne!(history(second).unwrap()["status"], "read");
     assert!(
         !said(first),
         "the second message was spoken after the first turn ended: the test proves nothing"

@@ -32,7 +32,7 @@ fn entry_command(entry: &Value) -> (&str, Vec<String>) {
     (command, args)
 }
 
-pub(crate) fn registration_state(host: &dyn AgentHost) -> Result<Entry> {
+fn registration_state(host: &dyn AgentHost) -> Result<Entry> {
     let profile = host.profile();
     profile.validate_existing_private()?;
     // Cursor never ran here (say, only its CLI is installed): nothing is registered and nothing is broken.

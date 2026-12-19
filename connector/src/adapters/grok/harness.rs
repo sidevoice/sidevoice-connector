@@ -2,7 +2,7 @@
 //! started this MCP server, reached with the daemon's `SendMessage` (idle or busy; a busy one is queued), and followed
 //! through its `ListSessions` and `ListQueuedTurns`.
 
-use super::daemon::{call, listen_route, session, sessions};
+use super::{call, canonical, delivery, listen_route, sessions, HOME};
 use crate::adapters::envelope;
 use crate::adapters::harness::{
     Agent, CallContext, Conversation, Harness, Inbound, Limit, Model, Sent, State, Status,
@@ -10,10 +10,9 @@ use crate::adapters::harness::{
 use crate::adapters::registration::Registration;
 use crate::platform::process::{Process, Processes};
 use crate::profile::Profile;
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
-use std::cell::RefCell;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::Path;
@@ -34,26 +33,16 @@ impl Sessions {
     }
 }
 
-/// The endpoint the agent-host daemon `pid` listens at, when `pid` is one of this user's.
-fn route_of(pid: u32) -> Option<OsString> {
-    let route = RefCell::new(None);
-    Processes::is_process(pid, |process| {
-        *route.borrow_mut() = listen_route(&process.command);
-        route.borrow().is_some()
-    });
-    route.into_inner()
+/// The endpoint the Grok agent-host daemon `pid` listens at, when `pid` is one of this user's.
+fn route_of(pid: u32, home: &Path) -> Option<OsString> {
+    listen_route(&Processes::arguments(pid)?, home)
 }
 
 /// The agent-host daemon that started this process, and where it listens: the parent of every MCP server of Grok, the
 /// CLI's and the Agents Window's alike, and of nothing else.
-fn daemon() -> Option<(u32, OsString)> {
+fn daemon(home: &Path) -> Option<(u32, OsString)> {
     let pid = Processes::parent(std::process::id())?;
-    Some((pid, route_of(pid)?))
-}
-
-/// Whether this process is an MCP server of Grok's daemon.
-pub fn served_by_daemon() -> bool {
-    daemon().is_some()
+    Some((pid, route_of(pid, home)?))
 }
 
 /// The session of the CLI window `window` (its process), as `active_sessions.json` in Grok's home lists it.
@@ -68,33 +57,57 @@ fn window_session(home: &Path, window: u32) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Runs `future` to its end on a runtime of its own: identify is not async.
-fn block<T: Send>(future: impl Future<Output = T> + Send) -> T {
+/// Whether this process is the MCP server of one CLI window: its daemon is the window's own, so it serves one
+/// conversation. Any other daemon (shared, or the Agents Window's) starts one server per folder for several chats.
+pub(crate) fn served_by_window(profile: &Profile) -> bool {
+    let home = profile.agent_home(HOME.var);
+    daemon(home)
+        .and_then(|(daemon, _)| Processes::parent(daemon))
+        .and_then(|window| window_session(home, window))
+        .is_some()
+}
+
+/// Runs `future` to its end on a runtime of its own: identify is not async. Blocks its caller up to the call's timeout.
+fn block<T: Send>(future: impl Future<Output = T> + Send) -> Result<T> {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
+                Ok(tokio::runtime::Builder::new_current_thread()
                     .enable_all()
-                    .build()
-                    .expect("a runtime")
-                    .block_on(future)
+                    .build()?
+                    .block_on(future))
             })
             .join()
-            .expect("the daemon call did not panic")
+            .map_err(|_| anyhow!("the daemon call panicked"))?
     })
+}
+
+/// The route of the daemon this conversation lives in.
+fn route_for(profile: &Profile, conversation: &Conversation) -> Option<OsString> {
+    route_of(conversation.agent.pid?, profile.agent_home(HOME.var))
+}
+
+/// The session `id` as the daemon lists it.
+async fn session(route: &OsString, id: &str) -> Option<Value> {
+    sessions(route)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|session| session["sessionId"] == id)
 }
 
 /// The one session of the daemon running a turn in `cwd`: the join call is made inside a turn, and the daemon, in a
 /// shared one or the Agents Window's, serves every window and lists the sessions of past ones too.
 fn running_in(listed: &[Value], cwd: &Path) -> Result<String> {
+    let cwd = canonical(cwd);
     let mut here = listed.iter().filter(|session| {
         session["status"] == RUNNING
             && session["workspace"]["workspacePaths"]
                 .as_array()
                 .is_some_and(|paths| {
-                    paths
-                        .iter()
-                        .any(|path| path.as_str().map(Path::new) == Some(cwd))
+                    paths.iter().any(|path| {
+                        path.as_str().map(|path| canonical(Path::new(path))) == Some(cwd.clone())
+                    })
                 })
     });
     match (here.next(), here.next()) {
@@ -102,6 +115,10 @@ fn running_in(listed: &[Value], cwd: &Path) -> Result<String> {
         (None, _) => bail!("Grok has no running turn in this folder to tell which conversation this is"),
         _ => bail!("Grok has several turns running in this folder: Sidevoice cannot tell which conversation this is"),
     }
+}
+
+fn gone() -> Limit {
+    Limit::Unreachable("Grok's daemon is not running".into())
 }
 
 impl Harness for Sessions {
@@ -117,15 +134,14 @@ impl Harness for Sessions {
     /// A CLI window's own daemon is the child of the window, which `active_sessions.json` names the session of; else
     /// it is the session running a turn in this server's folder.
     fn identify(&self, _: &CallContext) -> Result<Option<Conversation>> {
-        let Some((daemon, route)) = daemon() else {
+        let home = self.profile.agent_home(HOME.var);
+        let Some((daemon, route)) = daemon(home) else {
             return Ok(None);
         };
-        let id = match Processes::parent(daemon)
-            .and_then(|window| window_session(self.profile.agent_home(super::HOME.var), window))
-        {
+        let id = match Processes::parent(daemon).and_then(|window| window_session(home, window)) {
             Some(id) => id,
             None => {
-                let listed = block(sessions(&route))?;
+                let listed = block(sessions(&route))??;
                 running_in(&listed, &std::env::current_dir()?)?
             }
         };
@@ -145,39 +161,39 @@ impl Harness for Sessions {
         message: &'a Value,
     ) -> BoxFuture<'a, Sent> {
         Box::pin(async move {
-            let Some(route) = conversation.agent.pid.and_then(route_of) else {
-                return Sent::Refused(Limit::Unreachable("Grok's daemon is not running".into()));
+            let Some(route) = route_for(&self.profile, conversation) else {
+                return Sent::Refused(gone());
             };
             let Ok(text) = envelope(message) else {
                 return Sent::Refused(Limit::Failed("the message has no envelope".into()));
             };
             // A turn without a model runs on the default one: the session's own is named again.
-            let model = session(&route, &conversation.id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|session| {
-                    session["requestedModel"]["modelId"]
-                        .as_str()
-                        .map(str::to_owned)
-                });
+            let model = session(&route, &conversation.id).await.and_then(|session| {
+                session["requestedModel"]["modelId"]
+                    .as_str()
+                    .map(str::to_owned)
+            });
             let request = json!({"sessionId":conversation.id,"text":text,"modelId":model,
                 "clientInstanceId":CLIENT,"messageId":message["message_id"]});
             match call(&route, "SendMessage", &request).await {
                 Ok(_) => Sent::Accepted,
-                Err(error) => Sent::Refused(Limit::Failed(error.to_string())),
+                // A call that timed out after its body went may have been taken: refusing it would have the turn sent twice.
+                Err(error) => match message["message_id"].as_str() {
+                    Some(id) if delivery(&route, &conversation.id, id).await.is_some() => {
+                        Sent::Accepted
+                    }
+                    _ => Sent::Refused(Limit::Failed(error.to_string())),
+                },
             }
         })
     }
 
     fn state<'a>(&'a self, conversation: &'a Conversation) -> BoxFuture<'a, State> {
         Box::pin(async move {
-            let Some(route) = conversation.agent.pid.and_then(route_of) else {
-                return State::unknown(Inbound::Blocked(Limit::Unreachable(
-                    "Grok's daemon is not running".into(),
-                )));
+            let Some(route) = route_for(&self.profile, conversation) else {
+                return State::unknown(Inbound::Blocked(gone()));
             };
-            let Ok(Some(session)) = session(&route, &conversation.id).await else {
+            let Some(session) = session(&route, &conversation.id).await else {
                 return State::unknown(Inbound::Blocked(Limit::Unreachable(
                     "Grok's daemon does not answer for this conversation".into(),
                 )));
@@ -200,39 +216,24 @@ impl Harness for Sessions {
         })
     }
 
-    /// The daemon queues a message behind a running turn and takes it from the queue when it starts the turn: what
-    /// is not queued any more, the agent has.
+    /// The daemon queues a message behind a running turn and takes it from the queue when it starts the turn: a
+    /// message no longer queued and held by the session's turns is one the agent has.
     fn received<'a>(
         &'a self,
         conversation: &'a Conversation,
         ids: &'a [String],
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
-            let Some(route) = conversation.agent.pid.and_then(route_of) else {
+            let Some(route) = route_for(&self.profile, conversation) else {
                 return Vec::new();
             };
-            let queued = call(
-                &route,
-                "ListQueuedTurns",
-                &json!({"sessionId":conversation.id}),
-            )
-            .await;
-            let Ok(queued) = queued else {
-                return Vec::new();
-            };
-            let waiting: Vec<&str> = queued["turns"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|turn| {
-                    turn.pointer("/action/userMessageAction/userMessage/messageId")?
-                        .as_str()
-                })
-                .collect();
-            ids.iter()
-                .filter(|id| !waiting.contains(&id.as_str()))
-                .cloned()
-                .collect()
+            let mut taken = Vec::new();
+            for id in ids {
+                if delivery(&route, &conversation.id, id).await == Some(false) {
+                    taken.push(id.clone());
+                }
+            }
+            taken
         })
     }
 }
