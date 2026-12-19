@@ -1275,7 +1275,7 @@ impl ServerHandler for Facade {
     ) -> std::result::Result<InitializeResult, McpError> {
         let client = serde_json::to_value(&request.client_info).unwrap_or_else(|_| json!({}));
         let client_caps = serde_json::to_value(&request.capabilities).unwrap_or_else(|_| json!({}));
-        let several = Registry::hosts_several_chats(&client, &client_caps);
+        let several = self.registry.hosts_several_chats(&client, &client_caps);
         self.several_chats.store(several, Ordering::Relaxed);
         context.peer.set_peer_info(request.clone());
         let facade = self.clone();

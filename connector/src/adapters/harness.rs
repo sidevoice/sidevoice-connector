@@ -1,9 +1,8 @@
-//! The harness interface: what Sidevoice does with an agent's conversation. One implementation per agent (Claude
-//! Code, Codex, Cursor, …), found by its id; how each one does it (sockets, CLIs, transcripts, its own cache) stays
-//! inside it.
+//! The harness interface: what Sidevoice does with an agent's conversation. One implementation per agent, found by
+//! its id; how each one does it (sockets, CLIs, transcripts, its own cache) stays inside it. This interface names no
+//! agent: the adapters' module root is the one place that lists them.
 
 use super::registration::Registration;
-use crate::profile::{AgentHome, Profile};
 use anyhow::Result;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
@@ -207,7 +206,7 @@ impl Limit {
 
 /// One agent: how Sidevoice is registered with it, and how its conversations are found, reached and followed.
 pub trait Harness: Send + Sync {
-    /// The id conversations and the agent list name it by (`claude`, `codex`, …).
+    /// The id conversations and the agent list name it by.
     fn id(&self) -> &'static str;
 
     /// Registering Sidevoice with the agent, and its state on this machine.
@@ -234,6 +233,13 @@ pub trait Harness: Send + Sync {
         conversation: &'a Conversation,
         ids: &'a [String],
     ) -> BoxFuture<'a, Vec<String>>;
+
+    /// Whether the MCP client (its `clientInfo` and capabilities) serves several of its chats through one server, so
+    /// a call that names no conversation may be any of them, and its conversations outlive the server. `None` when
+    /// the client is not this agent's, so the next harness is asked.
+    fn hosts_several_chats(&self, _client: &Value, _client_capabilities: &Value) -> Option<bool> {
+        None
+    }
 }
 
 /// The harnesses, by id. A conversation of an id none claims is served by the fallback, which has no way in of its
@@ -249,16 +255,6 @@ impl Registry {
             harnesses,
             fallback: Arc::new(super::http::Http),
         }
-    }
-
-    /// The harnesses Sidevoice ships, in the order a call is identified: Cursor first, since a Cursor started from
-    /// another agent's terminal inherits that agent's environment.
-    pub fn standard(profile: &Profile) -> Self {
-        Self::new(vec![
-            Arc::new(super::cursor::Chats::default()),
-            Arc::new(super::claude::Sessions::default()),
-            Arc::new(super::codex::Threads::new(profile.clone())),
-        ])
     }
 
     /// The conversation `call` comes from, asking each harness in turn and the fallback last.
@@ -290,29 +286,13 @@ impl Registry {
         self.harnesses.iter().find(|harness| harness.id() == id)
     }
 
-    /// The directories the agents keep, named by environment variables: what the profile resolves for them.
-    pub fn homes() -> Vec<AgentHome> {
-        [super::claude::HOME, super::codex::HOME]
-            .into_iter()
-            .chain(super::cursor::HOMES)
-            .collect()
-    }
-
-    /// A harness whose registration edits the agent's file, so it connects without its CLI: for tests.
-    #[cfg(test)]
-    pub fn without_cli() -> &'static str {
-        super::cursor::Chats::default().id()
-    }
-
-    /// Prefixes of conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
-    pub fn private_id_prefixes() -> Vec<&'static str> {
-        vec![super::cursor::EDITOR_PREFIX]
-    }
-
-    /// Whether the MCP client (its `clientInfo` and capabilities) serves several of its chats through one server,
-    /// so a call that names no conversation may be any of them, and its conversations outlive the server.
-    pub fn hosts_several_chats(client: &Value, client_capabilities: &Value) -> bool {
-        super::cursor::is_cursor_client(client) && super::cursor::is_editor(client_capabilities)
+    /// Whether the MCP client serves several of its chats through one server ([`Harness::hosts_several_chats`]): the
+    /// first harness, in the order a call is identified, that takes the client as its own answers; else no.
+    pub fn hosts_several_chats(&self, client: &Value, client_capabilities: &Value) -> bool {
+        self.harnesses
+            .iter()
+            .find_map(|harness| harness.hosts_several_chats(client, client_capabilities))
+            .unwrap_or(false)
     }
 }
 
@@ -334,8 +314,9 @@ mod tests {
         }
     }
 
-    /// Only the adapters name a harness: every other source reaches one through the registry by id. Test files
-    /// (`tests.rs`, and the files of a `tests` module's directory) may name them, as fixtures.
+    /// Only the adapters name a harness: every other source, this interface included, reaches one through the
+    /// registry by id, and the adapters' module root is the one place that lists them. Test files (`tests.rs`, and
+    /// the files of a `tests` module's directory) may name them, as fixtures.
     #[test]
     fn no_harness_is_named_outside_the_adapters() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -351,8 +332,8 @@ mod tests {
         sources(&src, &mut files);
         let mut leaks = Vec::new();
         for file in files {
-            // The log reader and its contract name a log "cursor" (the core's wire term), not the Cursor harness.
-            if file.starts_with(&adapters)
+            // The log reader and its contract name a log position by the core's wire term, which is also a harness id.
+            if (file.starts_with(&adapters) && file != adapters.join("harness.rs"))
                 || file == src.join("adapters.rs")
                 || file == src.join("log_reader.rs")
                 || file == src.join("daemon").join("contract_tests.rs")

@@ -16,8 +16,44 @@ pub use harness::{
 };
 pub use http::{endpoint, post, Unregistered};
 
+use crate::profile::{AgentHome, Profile};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::sync::Arc;
+
+/// The composition root: the one place outside each adapter's own module that names the adapters Sidevoice ships.
+impl Registry {
+    /// The harnesses Sidevoice ships, in the order a call is identified: Cursor first, since a Cursor started from
+    /// another agent's terminal inherits that agent's environment.
+    pub fn standard(profile: &Profile) -> Self {
+        Self::new(vec![
+            Arc::new(cursor::Chats::default()),
+            Arc::new(claude::Sessions::default()),
+            Arc::new(codex::Threads::new(profile.clone())),
+        ])
+    }
+
+    /// The directories the agents keep, named by environment variables: what the profile resolves for them. Known
+    /// before any profile, so before the harnesses are built.
+    pub fn homes() -> Vec<AgentHome> {
+        [claude::HOME, codex::HOME]
+            .into_iter()
+            .chain(cursor::HOMES)
+            .collect()
+    }
+
+    /// A harness whose registration edits the agent's file, so it connects without its CLI: for tests.
+    #[cfg(test)]
+    pub fn without_cli() -> &'static str {
+        cursor::Chats::default().id()
+    }
+
+    /// Prefixes of conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
+    /// Known before any profile, so before the harnesses are built.
+    pub fn private_id_prefixes() -> Vec<&'static str> {
+        vec![cursor::EDITOR_PREFIX]
+    }
+}
 
 pub(crate) const PULL_POSITION_FIELD: &str = "cursor";
 const PULL_PAGE_TARGET_BYTES: usize = 1 << 20;
