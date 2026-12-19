@@ -23,13 +23,13 @@ macro_rules! adapters {
     ($($adapter:ident),* $(,)?) => {
         $(pub mod $adapter;)*
 
-        /// The adapters Sidevoice ships, in the order the agent list shows them and a call is identified.
+        /// The adapters Sidevoice ships, in the order the agent list shows them.
         pub const ADAPTERS: &[&Adapter] = &[$(&$adapter::ADAPTER),*];
     };
 }
 
-// The composition root: the one place outside each adapter's own module that names the adapters Sidevoice ships. A
-// Cursor started from another agent's terminal inherits that agent's environment: Cursor is asked first.
+// The composition root: the one place outside each adapter's own module that names the adapters Sidevoice ships, in
+// the order the agent list shows them.
 adapters! {
     cursor,
     pi,
@@ -544,5 +544,49 @@ mod tests {
             );
             assert!(!text.contains("SIDEVOICE_"), "{text}");
         }
+    }
+
+    /// The adapter that takes the MCP client is asked first, wherever it is listed: a Cursor chat started from a
+    /// Claude Code terminal carries that session's environment, and is still Cursor's.
+    #[test]
+    fn the_client_s_own_adapter_identifies_it_whatever_the_list_order() {
+        let scratch = crate::test_support::temp_dir("identify-order");
+        let profile = crate::profile::Profile::for_test(scratch.path(), &super::Registry::homes());
+        let reversed = super::Registry::new(
+            super::ADAPTERS
+                .iter()
+                .rev()
+                .map(|a| (a.build)(&profile))
+                .collect(),
+        );
+        let env = |name: &str| {
+            matches!(
+                name,
+                "CLAUDE_CODE_SESSION_ID" | "CLAUDE_CODE_MESSAGING_SOCKET"
+            )
+            .then(|| "inherited".to_owned())
+        };
+        let call = |client: Value, capabilities: Value| {
+            reversed
+                .identify(&super::CallContext {
+                    env: &env,
+                    meta: &json!({}),
+                    client: &client,
+                    client_capabilities: &capabilities,
+                    ..Default::default()
+                })
+                .unwrap()
+                .map(|conversation| conversation.harness)
+        };
+        let editor =
+            json!({"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html"]}}});
+        assert_eq!(
+            call(json!({"name":"cursor-vscode"}), editor).as_deref(),
+            Some("cursor")
+        );
+        assert_eq!(
+            call(json!({"name":"zed"}), json!({})).as_deref(),
+            Some("claude")
+        );
     }
 }
