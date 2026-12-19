@@ -256,6 +256,8 @@ impl Registry {
     pub fn standard(profile: &Profile) -> Self {
         Self::new(vec![
             Arc::new(super::cursor::Chats::default()),
+            // Its client name is its own, but it may run in a terminal of an agent whose environment it inherited.
+            Arc::new(super::pi::Sessions::new(profile.clone())),
             Arc::new(super::claude::Sessions::default()),
             Arc::new(super::codex::Threads::new(profile.clone())),
         ])
@@ -292,7 +294,7 @@ impl Registry {
 
     /// The directories the agents keep, named by environment variables: what the profile resolves for them.
     pub fn homes() -> Vec<AgentHome> {
-        [super::claude::HOME, super::codex::HOME]
+        [super::claude::HOME, super::codex::HOME, super::pi::HOME]
             .into_iter()
             .chain(super::cursor::HOMES)
             .collect()
@@ -368,7 +370,17 @@ mod tests {
             let text = fs::read_to_string(&file).unwrap();
             for (number, line) in text.lines().enumerate() {
                 let lower = line.to_ascii_lowercase();
-                if let Some(name) = names.iter().find(|name| lower.contains(name.as_str())) {
+                // A name this short ("pi") is inside other words ("pid"): only the whole word is a mention.
+                let names_it = |name: &String| {
+                    if name.len() > 2 {
+                        lower.contains(name.as_str())
+                    } else {
+                        lower
+                            .split(|c: char| !c.is_ascii_alphanumeric())
+                            .any(|word| word == name)
+                    }
+                };
+                if let Some(name) = names.iter().find(|name| names_it(name)) {
                     leaks.push(format!(
                         "{}:{}: names {name}",
                         file.strip_prefix(&src).unwrap().display(),

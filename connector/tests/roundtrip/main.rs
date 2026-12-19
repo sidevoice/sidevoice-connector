@@ -21,6 +21,7 @@ mod claude;
 mod codex;
 mod driver;
 mod mock;
+mod pi;
 
 #[test]
 #[ignore = "needs the pinned core and a Claude Code CLI: see the header"]
@@ -33,4 +34,10 @@ fn claude_code() {
 #[ignore = "needs the pinned core and a Codex CLI: see the header"]
 fn codex() {
     driver::run("codex", codex::join);
+}
+
+#[test]
+#[ignore = "needs the pinned core and a Pi CLI: see the header"]
+fn pi() {
+    driver::run("pi", pi::join);
 }
