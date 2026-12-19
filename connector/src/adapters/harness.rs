@@ -287,9 +287,18 @@ impl Registry {
         }
     }
 
-    /// The conversation `call` comes from, asking each harness in turn and the fallback last.
+    /// The conversation `call` comes from. A harness whose adapter takes the MCP client as its agent's
+    /// ([`Adapter::is_client`]) is the one asked, before anything an environment may have inherited: only when no
+    /// adapter takes the client is each harness asked, in turn. The fallback is asked last.
     pub fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
-        for harness in self.all() {
+        let takes_client = |harness: &&Arc<dyn Harness>| {
+            super::adapter(harness.id()).is_some_and(|adapter| (adapter.is_client)(call.client))
+        };
+        let mut asked: Vec<_> = self.harnesses.iter().filter(takes_client).collect();
+        if asked.is_empty() {
+            asked = self.harnesses.iter().collect();
+        }
+        for harness in asked.into_iter().chain([&self.fallback]) {
             if let Some(conversation) = harness.identify(call)? {
                 return Ok(Some(conversation));
             }
@@ -300,10 +309,6 @@ impl Registry {
     /// The harness of `id`, or the fallback.
     pub fn get(&self, id: &str) -> &Arc<dyn Harness> {
         self.find(id).unwrap_or(&self.fallback)
-    }
-
-    fn all(&self) -> impl Iterator<Item = &Arc<dyn Harness>> {
-        self.harnesses.iter().chain(std::iter::once(&self.fallback))
     }
 
     /// The harnesses Sidevoice ships, in the order the agent list shows them (not the fallback, which has no agent).
