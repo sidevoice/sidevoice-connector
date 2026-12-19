@@ -20,6 +20,7 @@ mod support;
 mod claude;
 mod codex;
 mod driver;
+mod hermes;
 mod mock;
 
 #[test]
@@ -33,4 +34,11 @@ fn claude_code() {
 #[ignore = "needs the pinned core and a Codex CLI: see the header"]
 fn codex() {
     driver::run("codex", codex::join);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs the pinned core and a Hermes Agent: see the header"]
+fn hermes() {
+    driver::run("hermes", hermes::join);
 }

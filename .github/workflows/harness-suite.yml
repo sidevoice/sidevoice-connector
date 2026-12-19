@@ -44,4 +44,16 @@ jobs:
           version=$(sed -n 's/^pub(crate) const CLAUDE_CODE_VERSION: &str = "\([^"]*\)".*/\1/p' xtask/src/e2e.rs)
           test -n "$version"
           npm install --global "@anthropic-ai/claude-code@$version"
+      # Hermes Agent at its v1.0.7 commit, with the `mcp` extra its MCP client needs (not Windows: its test is Unix only).
+      - name: Hermes Agent, as tested
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pipx install uv==0.13.5
+          git clone https://github.com/NousResearch/hermes-agent.git "$RUNNER_TEMP/hermes-agent"
+          git -C "$RUNNER_TEMP/hermes-agent" checkout 364f6582025d4c9c85690e1030924699f175b02d
+          cd "$RUNNER_TEMP/hermes-agent"
+          UV_NO_CONFIG=1 uv sync --frozen --extra mcp
+          echo "SIDEVOICE_TEST_HERMES=$PWD/.venv/bin/hermes" >> "$GITHUB_ENV"
       - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1
