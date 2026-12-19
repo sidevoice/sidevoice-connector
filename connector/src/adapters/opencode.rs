@@ -45,12 +45,23 @@ pub const STATE_HOME: AgentHome = AgentHome {
 
 /// Whether the MCP client is OpenCode. OpenCode 2 runs one MCP server per directory for all its sessions there, so
 /// one server hosts several conversations.
-pub fn is_client(client: &Value) -> bool {
+fn is_client(client: &Value) -> bool {
     client
         .get("name")
         .and_then(Value::as_str)
         .is_some_and(|name| name.eq_ignore_ascii_case(CLIENT))
 }
+
+/// OpenCode 2, as the adapters' module root lists it.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "opencode",
+    display_name: "OpenCode",
+    is_client,
+    homes: &[STATE_HOME],
+    programs: &PROGRAMS,
+    private_id_prefixes: &[],
+    build: |profile| std::sync::Arc::new(Sessions::new(profile.clone())),
+};
 
 /// OpenCode, as Sidevoice is installed in it (its [`Registration`]).
 pub struct OpenCode;
@@ -84,11 +95,16 @@ impl Sessions {
 
 impl Harness for Sessions {
     fn id(&self) -> &'static str {
-        "opencode"
+        ADAPTER.id
     }
 
     fn registration(&self) -> &dyn Registration {
         &OpenCode
+    }
+
+    /// OpenCode 2 runs one MCP server per directory for all its sessions there.
+    fn hosts_several_chats(&self, client: &Value, _client_capabilities: &Value) -> Option<bool> {
+        is_client(client).then_some(true)
     }
 
     /// OpenCode 2 names the session in each tool call's `_meta`, which alone proves version 2 (its MCP client may
@@ -519,6 +535,7 @@ mod tests {
             meta,
             client,
             client_capabilities: &Value::Null,
+            tool: None,
         }
     }
 
@@ -601,14 +618,12 @@ mod tests {
                 .unwrap()
         };
         assert_ne!(id("ses_a"), id("ses_b"));
-        assert!(super::super::Registry::hosts_several_chats(
-            &client,
-            &Value::Null
-        ));
-        assert!(!super::super::Registry::hosts_several_chats(
-            &json!({"name":"zed"}),
-            &Value::Null
-        ));
+        let harness = sessions();
+        assert_eq!(harness.hosts_several_chats(&client, &Value::Null), Some(true));
+        assert_eq!(
+            harness.hosts_several_chats(&json!({"name":"zed"}), &Value::Null),
+            None
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub fn join(world: &World) -> (String, Box<dyn Any>) {
+fn join(world: &World) -> (String, Box<dyn Any>) {
     let mut session = session(world);
     session.prompt("JOIN voice");
     (session.thread(), Box::new(session))
@@ -174,7 +174,7 @@ impl Drop for Session {
 /// Busy injection, proved apart from the driver's busy step (which the mock's `SLOW` does not reliably make a busy
 /// turn): a turn that is running (`SLOW`, 8 s) gets the person's message, and OpenCode delivers it into that turn before
 /// its next model call (`delivery: steer`), not after the turn has ended on its own.
-pub fn busy_steer() {
+fn busy_steer() {
     let world = World::start("opencode-busy");
     let mut session = session(&world);
     session.prompt("JOIN voice");
@@ -235,4 +235,16 @@ pub fn busy_steer() {
         "the message was not delivered into the running turn: it came after {:?}",
         items[at - 1]
     );
+}
+
+#[test]
+#[ignore = "needs the pinned core and an OpenCode 2 CLI (`@opencode/cli`): see the header of main.rs"]
+fn opencode() {
+    super::driver::run("opencode", join);
+}
+
+#[test]
+#[ignore = "needs the pinned core and an OpenCode 2 CLI (`@opencode/cli`): see the header of main.rs"]
+fn opencode_busy_steer() {
+    busy_steer();
 }

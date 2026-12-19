@@ -267,7 +267,7 @@ impl Ipc {
                     object.remove("resume");
                 }
                 // A chat of a client that serves several at once outlives its façade (it is adopted by id) and its
-                // id may not survive a restart of the client: only the others rejoin by themselves. A replay (`resume`) has
+                // id is not stable across restarts: only the others rejoin by themselves. A replay (`resume`) has
                 // its record already: only the core's binding id is kept current.
                 let binding_id = value.get("binding_id").and_then(Value::as_str);
                 if let Some(harness) = registration.get("harness").and_then(Value::as_str) {
@@ -468,13 +468,14 @@ impl Facade {
     /// Joins this server's conversation again by itself when it joined before and was not closed or left since (see
     /// `rejoin`): the register call of a replay, which the daemon refuses for a conversation the person or the agent
     /// closed. Only the conversation this server's own call identifies; nothing is launched. `meta` is the current
-    /// call's, empty at `initialize`. Settles once the conversation was identified (or a call could not name one).
+    /// call's and `tool` its tool, empty and none at `initialize`. Settles once the conversation was identified (or a call
+    /// could not name one).
     async fn rejoin_by_itself(
         &self,
         meta: &Value,
         client: &Value,
         client_caps: &Value,
-        call: bool,
+        tool: Option<&str>,
     ) {
         if self.rejoin_settled.load(Ordering::Acquire) || self.several_chats() {
             return;
@@ -485,9 +486,10 @@ impl Facade {
             meta,
             client,
             client_capabilities: client_caps,
+            tool,
         };
         let identified = self.registry.identify(&context).ok().flatten();
-        if identified.is_some() || call {
+        if identified.is_some() || tool.is_some() {
             self.rejoin_settled.store(true, Ordering::Release);
         }
         let Some(conversation) = identified else {
@@ -643,14 +645,16 @@ impl Facade {
         client: Value,
         client_caps: Value,
     ) -> Result<Value> {
-        // A client that names the chat in every call: that chat is the default `conversation`, joined or not.
+        // Several chats share this server and the call names none: the call itself may still tell which chat it is
+        // (`Harness::identify` on this tool call). That chat is the call's, joined or not; a call that says it is a
+        // chat but not which one fails with that error rather than falling to another chat.
         let mut args = args;
-        if name != "voice_connect"
+        if self.several_chats()
+            && !matches!(name, "voice_connect" | "voice_pair_device")
             && args
                 .get("conversation")
                 .and_then(Value::as_str)
                 .is_none_or(str::is_empty)
-            && Registry::names_each_call(&client)
         {
             let env = |name: &str| std::env::var(name).ok();
             let call = CallContext {
@@ -658,8 +662,8 @@ impl Facade {
                 meta: &meta,
                 client: &client,
                 client_capabilities: &client_caps,
+                tool: Some(name),
             };
-            // A call that does not say which chat it is must not fall to another: its error is the answer.
             if let Some(conversation) = self.registry.identify(&call)? {
                 args["conversation"] = json!(conversation.id);
             }
@@ -672,37 +676,18 @@ impl Facade {
                     meta: &meta,
                     client: &client,
                     client_capabilities: &client_caps,
+                    tool: Some(name),
                 };
                 let conversation = self
                     .registry
                     .identify(&call)?
                     .ok_or_else(|| anyhow::anyhow!("{}", adapters::unidentified(Some(&client))))?;
-                let explicit_title = args.get("title").and_then(Value::as_str).unwrap_or("");
-                let title = if !explicit_title.is_empty() {
-                    explicit_title.to_owned()
-                } else if let Ok(configured) = std::env::var("SIDEVOICE_TITLE") {
-                    if configured.is_empty() {
-                        String::new()
-                    } else {
-                        configured
-                    }
-                } else {
-                    String::new()
-                };
-                let title = if title.is_empty() {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|path| {
-                            path.file_name()
-                                .map(|name| name.to_string_lossy().into_owned())
-                        })
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| {
-                            "a short label of what this conversation is about".into()
-                        })
-                } else {
-                    title
-                };
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                    .context("voice_connect needs a title: pass a short label of what this conversation is about")?;
                 let title = title.chars().take(200).collect::<String>();
                 let several = self.several_chats();
                 if !several {
@@ -1143,6 +1128,7 @@ impl Facade {
                             meta: &meta,
                             client: &client,
                             client_capabilities: &client_caps,
+                            tool: Some(name),
                         };
                         self.registry.identify(&call).ok().flatten()
                     }
@@ -1243,7 +1229,7 @@ impl Facade {
 
 fn tools() -> Vec<Tool> {
     let spec = [
-        ("voice_connect", "Connect this conversation to voice. Only on an explicit request to join or enable voice. What the person says is put into this conversation by itself whenever this harness allows it; when it does not, the reply's voice_in says to read it with get_messages. The reply includes the core's initial_reply_context for speaking first. If its inbound.ok is false, explain inbound's reason and remedy without changing settings unasked.", json!({"title":{"type":"string","description":"Short label for this conversation"}}), vec![]),
+        ("voice_connect", "Connect this conversation to voice. Only on an explicit request to join or enable voice. What the person says is put into this conversation by itself whenever this harness allows it; when it does not, the reply's voice_in says to read it with get_messages. The reply includes the core's initial_reply_context for speaking first. If its inbound.ok is false, explain inbound's reason and remedy without changing settings unasked.", json!({"title":{"type":"string","minLength":1,"description":"Required, not blank: a short label of what this conversation is about"}}), vec!["title"]),
         ("voice_say", "Publish a spoken reply with the session_id, revision and epoch from the message tag. The spoken reply is self-contained: never defer content to the written reply; one reply per message, the whole answer; one topic at a time; follow the style= tag and the server instructions. To speak first, pass conversation and use the initial_reply_context from voice_connect. Replies in one epoch play in publication order: only checkpoints during long work come in between. For an idempotent retry, reuse both event_id and utterance_id unchanged. A reply published while the person is speaking is held: it plays if they say nothing, and their next message says if they did not hear it; held for more than about 30 seconds it is dropped and comes back as an unheard note. A saved reply is not proof it was heard.", json!({"text":{"type":"string"},"session_id":{"type":"string"},"revision":{"type":"integer","minimum":0},"epoch":{"type":"integer","minimum":0},"conversation":{"type":"string","description":"The conversation id voice_connect returned in this chat: to speak first"},"event_id":{"type":"string","description":"Supply with utterance_id and reuse both unchanged on retry"},"utterance_id":{"type":"string","description":"Supply with event_id and reuse both unchanged on retry"},"language":{"type":"string","description":"The language of the reply, as a code: es, en, fr, it, pt or hi are the ones known now; the room decides what it speaks"}}), vec!["text"]),
         ("get_messages", "Call it when voice_connect's voice_in says so, at the start of each turn and between steps, or whenever you expect a message you have not seen. Read, in order, this conversation's input that has not reached it by itself: everything when this harness cannot receive input, otherwise only what injection could not deliver. Messages include stable IDs, full notice evidence, an envelope (tag line) and a journal position. Pass ack_ids only after consuming them. Without an acknowledgement, a claimed message is returned again; after is a journal position, not an acknowledgement.", json!({"conversation":{"type":"string","description":"Conversation id when several chats are joined"},"operation":{"type":"string","description":"get (default) or check"},"after":{"type":"integer","minimum":0},"ack_ids":{"type":"array","items":{"type":"string"}}}), vec![]),
         ("voice_disconnect", "Leave voice. The conversation and its work continue in writing.", json!({"conversation":{"type":"string","description":"Only when several chats of this client are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
@@ -1296,7 +1282,7 @@ impl ServerHandler for Facade {
     ) -> std::result::Result<InitializeResult, McpError> {
         let client = serde_json::to_value(&request.client_info).unwrap_or_else(|_| json!({}));
         let client_caps = serde_json::to_value(&request.capabilities).unwrap_or_else(|_| json!({}));
-        let several = Registry::hosts_several_chats(&client, &client_caps);
+        let several = self.registry.hosts_several_chats(&client, &client_caps);
         self.several_chats.store(several, Ordering::Relaxed);
         context.peer.set_peer_info(request.clone());
         let facade = self.clone();
@@ -1308,7 +1294,7 @@ impl ServerHandler for Facade {
                 crate::rejoin::MAX_AGE,
             );
             facade
-                .rejoin_by_itself(&json!({}), &client, &caps, false)
+                .rejoin_by_itself(&json!({}), &client, &caps, None)
                 .await;
         });
         self.negotiate_initialize(&request)
@@ -1341,7 +1327,7 @@ impl ServerHandler for Facade {
             .client_capabilities()
             .and_then(|value| serde_json::to_value(value).ok())
             .unwrap_or_else(|| json!({}));
-        self.rejoin_by_itself(&meta, &client, &client_caps, true)
+        self.rejoin_by_itself(&meta, &client, &client_caps, Some(&request.name))
             .await;
         let result = self
             .invoke(&request.name, args, meta, client, client_caps)
@@ -1359,7 +1345,7 @@ impl ServerHandler for Facade {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> std::result::Result<ListPromptsResult, McpError> {
-        let prompt: Prompt = serde_json::from_value(json!({"name":"voice-join","description":"Connect this conversation to the user's Sidevoice voice.","arguments":[{"name":"title","description":"Title for this conversation","required":false}]}))
+        let prompt: Prompt = serde_json::from_value(json!({"name":"voice-join","description":"Connect this conversation to the user's Sidevoice voice.","arguments":[{"name":"title","description":"Title for this conversation","required":true}]}))
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         Ok(ListPromptsResult::with_all_items(vec![prompt]))
     }
@@ -1499,10 +1485,6 @@ fn call_meta(context: &impl serde::Serialize, params: Option<impl serde::Seriali
 }
 
 #[cfg(test)]
-#[path = "mcp/tests.rs"]
-mod named_chats;
-
-#[cfg(test)]
 mod tests {
     use super::{
         closed_note, diagnosis, ipc_limit, rejoin_refusal, tools, Agent, Conversation, Facts,
@@ -1539,6 +1521,21 @@ mod tests {
         ] {
             assert_eq!(rejoin_refusal(passing), (Rejoin::Retry, false), "{passing}");
         }
+    }
+
+    #[test]
+    fn voice_connect_requires_a_non_blank_title() {
+        let connect = tools()
+            .into_iter()
+            .find(|tool| tool.name == "voice_connect")
+            .unwrap();
+        assert_eq!(connect.input_schema["required"], json!(["title"]));
+        assert_eq!(connect.input_schema["properties"]["title"]["minLength"], 1);
+        assert!(!schema_lets_through(&connect.input_schema, &json!({})));
+        assert!(schema_lets_through(
+            &connect.input_schema,
+            &json!({"title": "x"})
+        ));
     }
 
     #[test]
