@@ -115,10 +115,8 @@ pub async fn sessions(route: &OsString) -> Result<Vec<Value>> {
 /// session's stored turns hold it), `None` unknown to the daemon (or it did not answer).
 pub async fn delivery(route: &OsString, session: &str, ids: &[&str]) -> Vec<Option<bool>> {
     let request = json!({"sessionId":session});
-    let (Ok(queued), Ok(turns)) = (
-        call(route, "ListQueuedTurns", &request).await,
-        call(route, "ListSessionTurns", &request).await,
-    ) else {
+    // Queued first: a later failure of the stored turns must not make a queued message read as unknown (and be sent again).
+    let Ok(queued) = call(route, "ListQueuedTurns", &request).await else {
         return vec![None; ids.len()];
     };
     let queued: Vec<&str> = queued["turns"]
@@ -131,6 +129,9 @@ pub async fn delivery(route: &OsString, session: &str, ids: &[&str]) -> Vec<Opti
         })
         .collect();
     // A turn's stored blobs carry the message id.
+    let turns = call(route, "ListSessionTurns", &request)
+        .await
+        .unwrap_or(Value::Null);
     let stored: Vec<Vec<u8>> = turns["page"]["blobs"]
         .as_array()
         .into_iter()

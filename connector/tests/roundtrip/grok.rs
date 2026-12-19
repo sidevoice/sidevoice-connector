@@ -8,71 +8,63 @@
 //! `SIDEVOICE_TEST_GROK`: the `grok` program (default: `~/.grok/bin/grok`, else `PATH`). `SIDEVOICE_TEST_TMUX`: `tmux`.
 #![cfg(unix)]
 
-use super::driver::{Agent, Route, World};
+use super::driver::{World, MODEL};
+use super::support::until;
 use serde_json::Value;
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-pub struct Grok;
-
-impl Route for Grok {
-    fn id(&self) -> &'static str {
-        "grok"
-    }
-    fn busy_injection(&self) -> bool {
-        true
-    }
-    fn model(&self) -> &'static str {
-        "mock-grok"
-    }
-    fn start(&self, world: &World) -> Box<dyn Agent> {
-        let program = program();
-        let home = world.profile.root.join("grok");
-        std::fs::write(
-            home.join("config.toml"),
-            format!(
-                "[cli]\nauto_update = false\n\n[models]\ndefault = \"{model}\"\n\n[model.{model}]\nmodel = \"{model}\"\nbase_url = \"{url}/v1\"\napi_key = \"dummy\"\nname = \"Mock\"\ncontext_window = 100000\n\n[permission]\nallow = [\"MCPTool(sidevoice__*)\"]\n",
-                model = self.model(),
-                url = world.mock.url
-            ),
-        )
-        .unwrap();
-        world.register("grok", program.parent().unwrap());
-        let tmux = Tmux(format!("sv-grok-{}", std::process::id()));
-        // `--trust`: the folder is trusted, as a person answers the first time Grok opens it.
-        let mut start = vec![
-            "new".to_owned(),
-            "-d".into(),
-            "-x".into(),
-            "160".into(),
-            "-y".into(),
-            "50".into(),
-            "-c".into(),
-            world.profile.root.to_string_lossy().into_owned(),
-            "env".into(),
-            "-i".into(),
-        ];
-        start.extend(
-            world
-                .profile
-                .env()
-                .iter()
-                .map(|(key, value)| format!("{key}={value}")),
-        );
-        start.extend([program.to_string_lossy().into_owned(), "--trust".into()]);
-        tmux.run(&start);
-        super::support::until("Grok's prompt", 90, || {
-            tmux.screen()
-                .contains("Signed in with API key")
-                .then_some(())
-        });
-        Box::new(Tui {
-            tmux,
-            sessions: home.join("active_sessions.json"),
-            cwd: world.profile.root.clone(),
-        })
-    }
+pub fn join(world: &World) -> (String, Box<dyn Any>) {
+    let program = program();
+    let home = world.profile.root.join("grok");
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[cli]\nauto_update = false\n\n[models]\ndefault = \"{MODEL}\"\n\n[model.{MODEL}]\nmodel = \"{MODEL}\"\nbase_url = \"{url}/v1\"\napi_key = \"dummy\"\nname = \"Mock\"\ncontext_window = 100000\n\n[permission]\nallow = [\"MCPTool(sidevoice__*)\"]\n",
+            url = world.mock.url
+        ),
+    )
+    .unwrap();
+    world.register("grok", program.parent().unwrap());
+    let tmux = Tmux(format!("sv-grok-{}", std::process::id()));
+    // `--trust`: the folder is trusted, as a person answers the first time Grok opens it.
+    let mut start = vec![
+        "new".to_owned(),
+        "-d".into(),
+        "-x".into(),
+        "160".into(),
+        "-y".into(),
+        "50".into(),
+        "-c".into(),
+        world.profile.root.to_string_lossy().into_owned(),
+        "env".into(),
+        "-i".into(),
+    ];
+    start.extend(
+        world
+            .profile
+            .env()
+            .iter()
+            .map(|(key, value)| format!("{key}={value}")),
+    );
+    start.extend([program.to_string_lossy().into_owned(), "--trust".into()]);
+    tmux.run(&start);
+    until("Grok's prompt", 90, || {
+        tmux.screen()
+            .contains("Signed in with API key")
+            .then_some(())
+    });
+    // The person's first prompt, as typed into the TUI.
+    tmux.run(&["send-keys".into(), "-l".into(), "JOIN voice".into()]);
+    std::thread::sleep(Duration::from_millis(300));
+    tmux.run(&["send-keys".into(), "Enter".into()]);
+    // The session the TUI lists in `active_sessions.json` for its folder.
+    let thread = until("the TUI's session", 60, || {
+        session(&home.join("active_sessions.json"), &world.profile.root)
+    });
+    (thread, Box::new(tmux))
 }
 
 fn program() -> PathBuf {
@@ -123,28 +115,6 @@ impl Drop for Tmux {
     }
 }
 
-struct Tui {
-    tmux: Tmux,
-    sessions: PathBuf,
-    cwd: PathBuf,
-}
-
-impl Agent for Tui {
-    fn prompt(&mut self, text: &str) {
-        self.tmux
-            .run(&["send-keys".into(), "-l".into(), text.into()]);
-        std::thread::sleep(Duration::from_millis(300));
-        self.tmux.run(&["send-keys".into(), "Enter".into()]);
-    }
-
-    /// The session the TUI lists in `active_sessions.json` for its folder.
-    fn thread(&mut self) -> String {
-        super::support::until("the TUI's session", 60, || {
-            session(&self.sessions, &self.cwd)
-        })
-    }
-}
-
 fn session(file: &Path, cwd: &Path) -> Option<String> {
     let sessions: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
     sessions
@@ -153,65 +123,4 @@ fn session(file: &Path, cwd: &Path) -> Option<String> {
         .find(|entry| entry["cwd"].as_str().map(Path::new) == Some(cwd))?["session_id"]
         .as_str()
         .map(str::to_owned)
-}
-
-/// Busy injection, proved on its own (the suite's SLOW step does not make a turn long enough to be sure of): a message
-/// is spoken while the conversation is seen working on another, and both come back, the second after the first.
-pub fn busy() {
-    let Some(world) = World::start("grok-busy") else {
-        return;
-    };
-    let mut agent = Grok.start(&world);
-    agent.prompt("JOIN voice");
-    let thread = agent.thread();
-    let working = |world: &World| {
-        world
-            .binding(&thread)
-            .and_then(|binding| binding["working"].as_bool())
-    };
-    super::support::until("the connector reports it idle", 90, || {
-        (working(&world) == Some(false)).then_some(())
-    });
-    let said = |token: &str| {
-        world.history(&thread).iter().any(|row| {
-            row["role"] == "assistant"
-                && row["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(token))
-        })
-    };
-    // The first turn is the mock's `SLOW` one (8 s): long enough to be seen working and still working when the second
-    // message is spoken.
-    let (first, second) = ("SLOW-step", "RT-BUSYTWO");
-    world.speak(&thread, "SLOW");
-    super::support::until("the first turn is working", 30, || {
-        (working(&world) == Some(true)).then_some(())
-    });
-    world.speak(&thread, &format!("Reply with {second} via voice_say"));
-    let history = |token: &str| {
-        world.history(&thread).into_iter().find(|row| {
-            row["role"] == "user"
-                && row["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(token))
-        })
-    };
-    super::support::until("the second message is in the history", 30, || {
-        history(second)
-    });
-    // Delivered into the busy conversation (not held back until it is idle, which would stay "pending"), and not yet
-    // read by the agent, which is still on the first turn.
-    super::support::until("the second message is delivered", 30, || {
-        (history(second)?["status"] == "delivered").then_some(())
-    });
-    assert!(
-        !said(first),
-        "the second message was spoken after the first turn ended: the test proves nothing"
-    );
-    super::support::until(
-        "the second message, delivered into the busy conversation, comes back",
-        120,
-        || said(second).then_some(()),
-    );
-    assert!(said(first));
 }

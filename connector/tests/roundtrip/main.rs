@@ -40,12 +40,5 @@ fn codex() {
 #[test]
 #[ignore = "needs the pinned core and Grok Build 2.0: see the header"]
 fn grok_build() {
-    driver::run(&grok::Grok);
-}
-
-#[cfg(unix)]
-#[test]
-#[ignore = "needs the pinned core, Grok Build 2.0 and tmux: see the header"]
-fn grok_build_busy() {
-    grok::busy();
+    driver::run("grok", grok::join);
 }

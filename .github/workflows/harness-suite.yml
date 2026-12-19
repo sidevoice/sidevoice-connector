@@ -44,4 +44,13 @@ jobs:
           version=$(sed -n 's/^pub(crate) const CLAUDE_CODE_VERSION: &str = "\([^"]*\)".*/\1/p' xtask/src/e2e.rs)
           test -n "$version"
           npm install --global "@anthropic-ai/claude-code@$version"
+      # Grok Build 2.0, pinned: the official installer takes a version, needs no login, and leaves grok in ~/.grok/bin
+      # (the suite finds it there). Its TUI runs in tmux. Unix only: the suite has no Grok test on Windows.
+      - name: Grok Build and tmux, pinned
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get install -y tmux; fi
+          curl -fsSL https://x.ai/cli/unified/install.sh | bash -s 2.0.25
       - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1

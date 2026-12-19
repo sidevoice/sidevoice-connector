@@ -31,6 +31,11 @@ impl Sessions {
     pub fn new(profile: Profile) -> Self {
         Self { profile }
     }
+
+    /// Where the daemon of the conversation's window listens.
+    fn route(&self, conversation: &Conversation) -> Option<OsString> {
+        route_of(conversation.agent.pid?, self.profile.agent_home(HOME.var))
+    }
 }
 
 /// The endpoint the Grok agent-host daemon `pid` listens at, when `pid` is one of this user's.
@@ -154,11 +159,7 @@ impl Harness for Sessions {
         message: &'a Value,
     ) -> BoxFuture<'a, Sent> {
         Box::pin(async move {
-            let Some(route) = conversation
-                .agent
-                .pid
-                .and_then(|pid| route_of(pid, self.profile.agent_home(HOME.var)))
-            else {
+            let Some(route) = self.route(conversation) else {
                 return Sent::Refused(Limit::Unreachable("Grok's daemon is not running".into()));
             };
             let Ok(text) = envelope(message) else {
@@ -187,11 +188,7 @@ impl Harness for Sessions {
 
     fn state<'a>(&'a self, conversation: &'a Conversation) -> BoxFuture<'a, State> {
         Box::pin(async move {
-            let Some(route) = conversation
-                .agent
-                .pid
-                .and_then(|pid| route_of(pid, self.profile.agent_home(HOME.var)))
-            else {
+            let Some(route) = self.route(conversation) else {
                 return State::unknown(Inbound::Blocked(Limit::Unreachable(
                     "Grok's daemon is not running".into(),
                 )));
@@ -227,11 +224,7 @@ impl Harness for Sessions {
         ids: &'a [String],
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
-            let Some(route) = conversation
-                .agent
-                .pid
-                .and_then(|pid| route_of(pid, self.profile.agent_home(HOME.var)))
-            else {
+            let Some(route) = self.route(conversation) else {
                 return Vec::new();
             };
             let wanted: Vec<&str> = ids.iter().map(String::as_str).collect();
