@@ -5,7 +5,7 @@ mod registration;
 #[cfg(any(test, feature = "testbench"))]
 pub(crate) use registration::PROGRAMS;
 mod rollout;
-pub(crate) mod steer;
+pub mod steer;
 
 pub use harness::Threads;
 #[cfg(test)]

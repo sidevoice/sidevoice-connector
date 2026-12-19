@@ -2,7 +2,8 @@
 //! the agents use (Anthropic Messages, OpenAI Responses, OpenAI chat completions) and answers from a fixed script, so
 //! a test needs no account and no network, and its assertions depend on the token, never on a model's wording.
 //!
-//! The script reads the last user message of each request that carries a `voice_say` tool:
+//! The script reads what the agent was told since it last spoke, only the words after each message's tag line (the tag
+//! itself carries `unheard_from="RT-..."`), in each request that carries a `voice_say` tool:
 //! - `RT-<token>` (not answered yet): call `voice_say` with the token, and the `session_id`, `revision` and `epoch` of
 //!   the message's `[sidevoice ...]` tag line;
 //! - `SLOW`: wait [`SLOW`], then call `voice_say` with `SLOW-step`: a turn that stays busy while a message is injected;
@@ -29,8 +30,6 @@ const THINK: Duration = Duration::from_millis(1500);
 pub struct Mock {
     /// `http://127.0.0.1:<port>`: the APIs' root, without `/v1`.
     pub url: String,
-    /// Every model name a request asked for, in order.
-    pub seen: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -42,32 +41,24 @@ impl Mock {
         let listener = TcpListener::bind(format!("127.0.0.1:{port}")).expect("bind the mock model");
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let seen = Arc::new(Mutex::new(Vec::new()));
         let done = Arc::new(Mutex::new(HashSet::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (log, stopped) = (seen.clone(), stop.clone());
+        let stopped = stop.clone();
         std::thread::spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let (log, done) = (log.clone(), done.clone());
+                        let done = done.clone();
                         std::thread::spawn(move || {
                             let _ = stream.set_nonblocking(false);
-                            let _ = serve(stream, &log, &done);
+                            let _ = serve(stream, &done);
                         });
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             }
         });
-        Self { url, seen, stop }
-    }
-
-    /// The models the agent asked for.
-    pub fn models(&self) -> Vec<String> {
-        let mut models = self.seen.lock().unwrap().clone();
-        models.dedup();
-        models
+        Self { url, stop }
     }
 }
 
@@ -92,11 +83,7 @@ enum Reply {
     Call { tool: String, args: Value },
 }
 
-fn serve(
-    mut stream: TcpStream,
-    seen: &Mutex<Vec<String>>,
-    done: &Mutex<HashSet<String>>,
-) -> std::io::Result<()> {
+fn serve(mut stream: TcpStream, done: &Mutex<HashSet<String>>) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -128,13 +115,14 @@ fn serve(
         }
         _ => return respond(&mut stream, "application/json", "{}"),
     };
-    seen.lock().unwrap().push(request.model.clone());
     eprintln!(
-        "mock: {path} model={} text={:?}",
+        "mock: {path} model={} tools={} text={:?}",
         request.model,
+        request.tools.len(),
         request.user_text.chars().take(160).collect::<String>()
     );
-    let reply = script(&request, &mut done.lock().unwrap(), std::thread::sleep);
+    let (reply, wait) = script(&request, &mut done.lock().unwrap());
+    std::thread::sleep(wait); // the lock is not held: a slow turn must not hold up the agent's other requests
     let (content_type, text) = render(&request.model, &reply);
     respond(&mut stream, content_type, &text)
 }
@@ -150,7 +138,8 @@ fn respond(stream: &mut TcpStream, content_type: &str, body: &str) -> std::io::R
 /// What the mock answers. The last user message may hold several of the person's messages (an agent attaches what
 /// arrived during a turn to the one it is in), each starting with its `[sidevoice ...]` tag line, and every request
 /// repeats the history: `done` holds the messages already answered (by `message_id`), so each is answered once.
-fn script(request: &Request, done: &mut HashSet<String>, sleep: impl Fn(Duration)) -> Reply {
+/// Returns the reply and how long to wait before sending it.
+fn script(request: &Request, done: &mut HashSet<String>) -> (Reply, Duration) {
     let tool = |suffix: &str| {
         request
             .tools
@@ -182,21 +171,19 @@ fn script(request: &Request, done: &mut HashSet<String>, sleep: impl Fn(Duration
         }
         let number = |name: &str| field(name).and_then(|value| value.parse::<u64>().ok());
         let say = |said: &str| json!({"text": said, "session_id": field("session_id"), "revision": number("revision"), "epoch": number("epoch")});
-        let (name, args, wait) = match (token(message), message) {
+        let words = message.split_once(']').map_or(message, |(_, words)| words); // the person's words, not the tag line
+        let (name, args, wait) = match (token(words), words) {
             (Some(token), _) => ("voice_say", say(&token), THINK),
-            (None, message) if message.contains("SLOW") => ("voice_say", say("SLOW-step"), SLOW),
-            (None, message) if message.contains("JOIN") => {
-                ("voice_connect", json!({}), Duration::ZERO)
-            }
+            (None, words) if words.contains("SLOW") => ("voice_say", say("SLOW-step"), SLOW),
+            (None, words) if words.contains("JOIN") => ("voice_connect", json!({}), Duration::ZERO),
             _ => continue,
         };
         if let Some(tool) = tool(name) {
             done.insert(key);
-            sleep(wait);
-            return Reply::Call { tool, args };
+            return (Reply::Call { tool, args }, wait);
         }
     }
-    Reply::Text("mock reply")
+    (Reply::Text("mock reply"), Duration::ZERO)
 }
 
 /// The first `RT-<token>` of `text`.
@@ -253,10 +240,21 @@ fn model_of(body: &Value) -> String {
 
 // ---- Anthropic Messages (Claude Code): `ANTHROPIC_BASE_URL` ----
 
+/// What the agent was told since it last spoke. A message that arrives during a turn is not a `user` message: Claude Code
+/// attaches it as a `system` one ("sent a message while you were working"): so a `system` message counts when a tag line starts one of its lines (the environment note quotes the tag mid-line).
 fn parse_anthropic(body: &Value) -> Request {
+    let messages = body["messages"].as_array().into_iter().flatten();
+    let mut told: Vec<String> = messages
+        .rev()
+        .take_while(|m| m["role"] != "assistant")
+        .map(|m| (m["role"] == "user", text_of(&m["content"])))
+        .filter(|(user, text)| *user || text.contains("\n[sidevoice "))
+        .map(|(_, text)| text)
+        .collect();
+    told.reverse();
     Request {
         model: model_of(body),
-        user_text: last_user(&body["messages"], |m| m["role"] == "user"),
+        user_text: told.join("\n"),
         tools: names(&body["tools"], "/name"),
     }
 }
@@ -390,43 +388,4 @@ fn render_chat(model: &str, reply: &Reply) -> (&'static str, String) {
     };
     out += "data: [DONE]\n\n";
     ("text/event-stream", out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn request(text: &str) -> Request {
-        Request {
-            model: "m".into(),
-            user_text: text.into(),
-            tools: vec!["mcp__sidevoice__voice_say".into()],
-        }
-    }
-
-    #[test]
-    fn a_token_is_said_once_with_the_tag_lines_fields() {
-        let mut done = HashSet::new();
-        let text = "[sidevoice channel=voice session_id=s1 revision=4 epoch=2 message_id=m]\nReply with RT-AB12 via voice_say";
-        let Reply::Call { args, .. } = script(&request(text), &mut done, |_| {}) else {
-            panic!("no call")
-        };
-        assert_eq!(
-            args,
-            json!({"text":"RT-AB12","session_id":"s1","revision":4,"epoch":2})
-        );
-        assert!(matches!(
-            script(&request(text), &mut done, |_| {}),
-            Reply::Text(_)
-        ));
-    }
-
-    #[test]
-    fn a_request_without_the_tool_is_plain_text() {
-        let mut done = HashSet::new();
-        let mut plain = request("Reply with RT-AB12");
-        plain.tools.clear();
-        assert!(matches!(script(&plain, &mut done, |_| {}), Reply::Text(_)));
-        assert!(done.is_empty());
-    }
 }

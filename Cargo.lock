@@ -1711,6 +1711,7 @@ dependencies = [
  "interprocess",
  "libc",
  "nix",
+ "percent-encoding",
  "plist",
  "qrcodegen",
  "quick-xml",
