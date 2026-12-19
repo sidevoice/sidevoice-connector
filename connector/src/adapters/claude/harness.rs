@@ -328,7 +328,7 @@ mod tests {
                 meta: &json!({}),
                 client: &json!({"name":"claude-code"}),
                 client_capabilities: &json!({}),
-                tool: None,
+                ..Default::default()
             })
             .unwrap()
             .expect("a headless Claude Code session is one of Claude Code's");

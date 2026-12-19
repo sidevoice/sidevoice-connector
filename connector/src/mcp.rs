@@ -468,7 +468,8 @@ impl Facade {
     /// Joins this server's conversation again by itself when it joined before and was not closed or left since (see
     /// `rejoin`): the register call of a replay, which the daemon refuses for a conversation the person or the agent
     /// closed. Only the conversation this server's own call identifies; nothing is launched. `meta` is the current
-    /// call's, empty at `initialize`. Settles once the conversation was identified (or a call could not name one).
+    /// call's and `tool` its tool, empty and none at `initialize`. Settles once the conversation was identified (or a call
+    /// could not name one).
     async fn rejoin_by_itself(
         &self,
         meta: &Value,
