@@ -118,7 +118,7 @@ fn override_name(id: AgentId) -> String {
 
 /// How the agent list names an agent.
 fn label(id: AgentId) -> String {
-    message(&format!("harness.{id}"), &Value::Null)
+    crate::adapters::display_name(id).to_owned()
 }
 
 #[derive(Clone)]

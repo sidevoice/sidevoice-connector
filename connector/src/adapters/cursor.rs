@@ -4,8 +4,6 @@ mod harness;
 mod registration;
 #[cfg(test)]
 pub(crate) use registration::MARKERS;
-#[cfg(feature = "testbench")]
-pub(crate) use registration::PROGRAMS;
 mod state_db;
 
 pub use engine::engine;
@@ -36,6 +34,17 @@ pub const HOMES: [crate::profile::AgentHome; 2] = [
         check_parent: false,
     },
 ];
+
+/// Cursor, as the adapters' module root lists it.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "cursor",
+    display_name: "Cursor",
+    is_client: is_cursor_client,
+    homes: &HOMES,
+    programs: &registration::PROGRAMS,
+    private_id_prefixes: &[EDITOR_PREFIX],
+    build: |_| std::sync::Arc::new(Chats::default()),
+};
 
 /// Cursor's configuration home, as the profile resolves it.
 pub fn config_home(profile: &crate::profile::Profile) -> &std::path::Path {

@@ -2,7 +2,7 @@
 //! harnesses itself): where each agent keeps its home below the bench, which of their CLIs this `PATH` finds, and how
 //! to start each one against the bench's profile. Test tooling, by harness id; nothing here is used in production.
 
-use super::registration::{shell_command, strings, Programs};
+use super::registration::{shell_command, strings};
 use crate::platform::env::{Env, Environment};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -33,15 +33,6 @@ impl BenchSetup<'_> {
         }
         Environment::in_sequence(&[&source, &run])
     }
-}
-
-/// The CLIs the bench looks for, by harness id.
-fn programs() -> [(&'static str, &'static Programs); 3] {
-    [
-        ("claude", &super::claude::PROGRAMS),
-        ("codex", &super::codex::PROGRAMS),
-        ("cursor", &super::cursor::PROGRAMS),
-    ]
 }
 
 /// How to start the agent of harness `id` against the bench's profile, when it can be: printed when the bench starts.
@@ -92,15 +83,16 @@ pub fn agents(request: &Value) -> Value {
             })
             .collect();
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let binaries: serde_json::Map<String, Value> = programs()
-            .into_iter()
-            .filter_map(|(id, programs)| {
-                let found = programs
+        let binaries: serde_json::Map<String, Value> = super::ADAPTERS
+            .iter()
+            .filter_map(|adapter| {
+                let found = adapter
+                    .programs
                     .names
                     .iter()
                     .find_map(|name| Environment::find_program(name, &path))?;
                 Some((
-                    format!("SIDEVOICE_{}_BIN", id.to_ascii_uppercase()),
+                    format!("SIDEVOICE_{}_BIN", adapter.id.to_ascii_uppercase()),
                     Value::from(found.to_string_lossy().into_owned()),
                 ))
             })
@@ -131,9 +123,9 @@ pub fn agents(request: &Value) -> Value {
         server: &server,
         env: &env,
     };
-    let steps: Vec<String> = programs()
-        .into_iter()
-        .filter_map(|(id, _)| steps(id, &bench))
+    let steps: Vec<String> = super::ADAPTERS
+        .iter()
+        .filter_map(|adapter| steps(adapter.id, &bench))
         .collect();
     serde_json::json!({"steps": steps})
 }

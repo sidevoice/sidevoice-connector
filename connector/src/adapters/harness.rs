@@ -1,8 +1,10 @@
 //! The harness interface: what Sidevoice does with an agent's conversation. One implementation per agent, found by
-//! its id; how each one does it (sockets, CLIs, transcripts, its own cache) stays inside it. This interface names no
-//! agent: the adapters' module root is the one place that lists them.
+//! its id; how each one does it (sockets, CLIs, transcripts, its own cache) stays inside it. Each adapter declares
+//! itself with an [`Adapter`]. This interface names no agent: the adapters' module root is the one place that lists
+//! them.
 
-use super::registration::Registration;
+use super::registration::{Programs, Registration};
+use crate::profile::{AgentHome, Profile};
 use anyhow::Result;
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
@@ -242,6 +244,34 @@ pub trait Harness: Send + Sync {
     }
 }
 
+/// What an adapter declares about itself, so that nothing outside its module names it: one `ADAPTER` per adapter
+/// module, listed once (`adapters!`) in the adapters' module root.
+pub struct Adapter {
+    /// Its harness's [`Harness::id`].
+    pub id: &'static str,
+    /// How people see the agent named: a proper noun, never translated.
+    pub display_name: &'static str,
+    /// Whether an MCP client's `clientInfo` is this agent's.
+    pub is_client: fn(&Value) -> bool,
+    /// The directories the agent keeps, named by environment variables: what the profile resolves for them.
+    pub homes: &'static [AgentHome],
+    /// Where the agent's CLIs are.
+    pub programs: &'static Programs,
+    /// Prefixes of its conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
+    pub private_id_prefixes: &'static [&'static str],
+    /// Its harness, for a profile.
+    pub build: fn(&Profile) -> Arc<dyn Harness>,
+}
+
+/// The name in an MCP client's `clientInfo`, lowercase; empty when it gives none.
+pub fn client_name(client: &Value) -> String {
+    client
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
 /// The harnesses, by id. A conversation of an id none claims is served by the fallback, which has no way in of its
 /// own (the generic HTTP endpoint, when the agent names one, is used whatever the harness).
 pub struct Registry {
@@ -311,6 +341,18 @@ mod tests {
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 found.push(path);
             }
+        }
+    }
+
+    /// Each adapter builds the harness it declares, and no two declare the same id.
+    #[test]
+    fn each_adapter_builds_the_harness_it_declares() {
+        let scratch = crate::test_support::temp_dir("harness-adapters");
+        let profile = crate::profile::Profile::for_test(scratch.path(), &Registry::homes());
+        let mut ids = std::collections::HashSet::new();
+        for adapter in super::super::ADAPTERS {
+            assert_eq!((adapter.build)(&profile).id(), adapter.id);
+            assert!(ids.insert(adapter.id), "{} is declared twice", adapter.id);
         }
     }
 
