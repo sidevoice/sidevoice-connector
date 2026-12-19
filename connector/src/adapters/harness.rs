@@ -336,6 +336,21 @@ mod tests {
         }
     }
 
+    /// The agent list shows each harness by its name from the catalogue, never by the raw key.
+    #[test]
+    fn every_harness_has_a_display_name() {
+        let scratch = crate::test_support::temp_dir("harness-labels");
+        let profile = crate::profile::Profile::for_test(scratch.path(), &Registry::homes());
+        for harness in Registry::standard(&profile).harnesses() {
+            let key = format!("harness.{}", harness.id());
+            assert_ne!(
+                crate::messages::message(&key, &serde_json::Value::Null),
+                key,
+                "{key} is not in messages/errors.json"
+            );
+        }
+    }
+
     /// Only the adapters name a harness: every other source reaches one through the registry by id. Test files
     /// (`tests.rs`, and the files of a `tests` module's directory) may name them, as fixtures.
     #[test]

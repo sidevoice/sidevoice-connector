@@ -43,6 +43,9 @@ use tokio_tungstenite::tungstenite::Message;
 const CLIENT: &str = "hermes-agent";
 const SERVER: &str = "sidevoice";
 const JOIN_TOOL: &str = "mcp__sidevoice__voice_connect";
+/// The frames of a session's replay buffer (`event_replay.py`): the most a read can ask for.
+const REPLAY_FRAMES: u64 = 512;
+const STEER_TRIES: u32 = 8;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Hermes's home: its configuration, its database and the gateway's socket. Hermes passes it to the MCP servers it
@@ -212,35 +215,49 @@ impl Gateway {
         Ok(list["sessions"].as_array().cloned().unwrap_or_default())
     }
 
-    /// What the gateway still holds of a session's events (its replay buffer), oldest first, and the buffer's epoch.
-    /// The replay is empty for a client that does not name the epoch, which an answer gives: `known` is one already had.
-    async fn events(&mut self, session: &str, known: Option<Value>) -> Result<(Value, Vec<Value>)> {
-        let since =
-            |epoch: &Value| json!({"session_id":session,"last_sequence":0,"replay_epoch":epoch});
-        let epoch = match known {
-            Some(epoch) => epoch,
-            None => self
-                .call("session.events.since", since(&Value::Null))
-                .await?["replay_epoch"]
-                .clone(),
-        };
-        let replay = self.call("session.events.since", since(&epoch)).await?;
-        let events = replay["events"].as_array().cloned().unwrap_or_default();
-        Ok((epoch, events))
+    /// What the gateway still holds of a session's recent events (its replay buffer), oldest first. The replay is
+    /// empty for a client that does not name the session's own `replay_epoch`, which the first answer returns, and
+    /// refused (`snapshot_required`) from a point the buffer has already evicted (it holds 512 frames, tokens
+    /// included): so the read starts that many frames back from the newest and halves when refused.
+    async fn events(&mut self, session: &str) -> Result<Vec<Value>> {
+        let since = |from: u64, epoch: &Value| json!({"session_id":session,"last_sequence":from,"replay_epoch":epoch});
+        let first = self
+            .call("session.events.since", since(0, &Value::Null))
+            .await?;
+        let (epoch, latest) = (
+            first["replay_epoch"].clone(),
+            first["latest_seq"].as_u64().unwrap_or(0),
+        );
+        let mut window = REPLAY_FRAMES;
+        loop {
+            let replay = self
+                .call(
+                    "session.events.since",
+                    since(latest.saturating_sub(window), &epoch),
+                )
+                .await?;
+            if replay["snapshot_required"] != true || window == 0 {
+                return Ok(replay["events"].as_array().cloned().unwrap_or_default());
+            }
+            window /= 2;
+        }
     }
 
-    /// The session whose `voice_connect` call is in flight.
+    /// The session whose `voice_connect` call is in flight. A call an interrupted turn left unanswered does not count:
+    /// only a running session is asked.
     async fn joining(&mut self) -> Result<String> {
-        let (mut epoch, mut joining) = (None, Vec::new());
+        let mut joining = Vec::new();
         for row in self.sessions().await? {
             let Some(session) = row["session_id"].as_str() else {
                 continue;
             };
-            if let Ok((known, events)) = self.events(session, epoch.clone()).await {
-                epoch = Some(known);
-                if call_in_flight(&events) {
-                    joining.push(session.to_owned());
-                }
+            if row["running"] == true
+                && self
+                    .events(session)
+                    .await
+                    .is_ok_and(|events| call_in_flight(&events))
+            {
+                joining.push(session.to_owned());
             }
         }
         match (joining.pop(), joining.is_empty()) {
@@ -273,25 +290,40 @@ fn call_in_flight(events: &[Value]) -> bool {
     !open.is_empty()
 }
 
-/// Which of `ids` the session took in: each one was admitted (`pending` in its `session.info` events), and is not
-/// waiting for a turn any more (one handed to the running turn counts: it is `started`).
+/// Which of `ids` the session took in, as its `session.info` events list the `pending` admissions: one `started` as
+/// its own turn, or handed to the running turn (`steering`) and gone from the last list (settled, not back in the
+/// queue). Not one still `queued` or `steering` (it may go back to the queue), nor one only ever queued and gone
+/// (cancelled or cleared). A message seen `started` is the turn's input, whatever becomes of the turn.
 fn taken(events: &[Value], ids: &[String]) -> Vec<String> {
-    let pending = |event: &Value| {
-        event["payload"]["pending"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-    };
-    let infos: Vec<&Value> = events
+    let infos: Vec<Vec<&Value>> = events
         .iter()
         .filter(|e| e["type"] == "session.info")
+        .map(|e| {
+            e["payload"]["pending"]
+                .as_array()
+                .map(|rows| rows.iter().collect())
+                .unwrap_or_default()
+        })
         .collect();
-    let last = infos.last().map(|info| pending(info)).unwrap_or_default();
     ids.iter()
         .filter(|id| {
-            let admitted = |p: &Value| p["input_id"] == id.as_str();
-            infos.iter().any(|info| pending(info).iter().any(admitted))
-                && !last.iter().any(|p| admitted(p) && p["status"] == "queued")
+            let (mut started, mut steered) = (false, false);
+            for row in infos
+                .iter()
+                .flatten()
+                .filter(|p| p["input_id"] == id.as_str())
+            {
+                if row["steering"] == true {
+                    steered = true;
+                } else {
+                    started |= row["status"] == "started";
+                }
+            }
+            started
+                || (steered
+                    && !infos
+                        .last()
+                        .is_some_and(|last| last.iter().any(|p| p["input_id"] == id.as_str())))
         })
         .cloned()
         .collect()
@@ -428,13 +460,24 @@ impl Harness for Sessions {
                 if receipt["status"] != "queued" {
                     return anyhow::Ok("started");
                 }
-                let steered = gateway
-                    .call(
-                        "prompt.steer_queued",
-                        json!({"session_id":session,"admission_id":receipt["admission_id"]}),
-                    )
-                    .await;
-                Ok(if steered.is_ok() { "steered" } else { "queued" })
+                // Early in a turn Hermes has no agent to take it yet (`steer_unavailable`): asked again a moment later.
+                let mut steered = false;
+                for attempt in 0..STEER_TRIES {
+                    if attempt > 0 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    steered = gateway
+                        .call(
+                            "prompt.steer_queued",
+                            json!({"session_id":session,"admission_id":receipt["admission_id"]}),
+                        )
+                        .await
+                        .is_ok();
+                    if steered {
+                        break;
+                    }
+                }
+                Ok(if steered { "steered" } else { "queued" })
             }
             .await;
             match sent {
@@ -490,11 +533,11 @@ impl Harness for Sessions {
         Box::pin(async move {
             let events = async {
                 let mut gateway = self.gateway(&self.home(conversation)).await?;
-                gateway.events(&conversation.id, None).await
+                gateway.events(&conversation.id).await
             };
             events
                 .await
-                .map_or_else(|_| Vec::new(), |(_, events)| taken(&events, ids))
+                .map_or_else(|_| Vec::new(), |events| taken(&events, ids))
         })
     }
 }
@@ -762,28 +805,31 @@ mod tests {
     }
 
     #[test]
-    fn a_message_is_taken_once_admitted_and_no_longer_waiting_for_a_turn() {
+    fn a_message_is_taken_once_started_or_settled_from_a_steer() {
         let info = |status: &str, steering: bool| json!({"type":"session.info","payload":{"pending":[{"input_id":"m1","status":status,"steering":steering}]}});
         let empty = json!({"type":"session.info","payload":{"pending":[]}});
         let ids = ["m1".to_owned(), "m2".to_owned()];
+        let none = |events: &[Value]| taken(events, &ids).is_empty();
+        assert!(none(std::slice::from_ref(&empty)), "never admitted");
+        assert!(none(&[info("queued", false)]), "waiting");
+        assert!(none(&[info("queued", false), empty.clone()]), "cancelled");
         assert!(
-            taken(std::slice::from_ref(&empty), &ids).is_empty(),
-            "never admitted"
+            none(&[info("queued", false), info("started", true)]),
+            "in transfer: it may go back to the queue"
         );
-        assert!(taken(&[info("queued", false)], &ids).is_empty(), "waiting");
-        assert_eq!(
-            taken(&[info("queued", false), info("started", true)], &ids),
-            ["m1"],
-            "steered into the turn"
+        assert!(
+            none(&[info("started", true), info("queued", false)]),
+            "back in the queue"
         );
         assert_eq!(
             taken(&[info("queued", false), info("started", false)], &ids),
-            ["m1"]
+            ["m1"],
+            "its own turn"
         );
         assert_eq!(
-            taken(&[info("started", true), empty], &ids),
+            taken(&[info("queued", false), info("started", true), empty], &ids),
             ["m1"],
-            "consumed"
+            "steered and settled"
         );
     }
 

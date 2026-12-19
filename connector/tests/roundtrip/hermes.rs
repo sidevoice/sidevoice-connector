@@ -68,23 +68,48 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
                     Err(_) => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
                 }
             };
-            let created = client
-                .call(
-                    "session.create",
-                    json!({"source":"cli","client":{"name":"sidevoice-roundtrip","version":"0"},
-                        "request_id":uuid::Uuid::new_v4().to_string()}),
-                )
+            // Two live sessions, and the one that joins is the older, whose first turn streamed more frames than the
+            // gateway's replay buffer holds.
+            let session = open(&mut client, "FLOOD").await;
+            while client
+                .sessions()
                 .await
-                .unwrap();
-            let session = created["session_id"].as_str().expect("the session's id").to_owned();
-            client
-                .call(
-                    "prompt.submit",
-                    json!({"session_id":session,"submission_id":uuid::Uuid::new_v4().to_string(),"text":"JOIN voice"}),
-                )
-                .await
-                .unwrap();
+                .unwrap()
+                .iter()
+                .any(|row| row["running"] == true)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            open(&mut client, "FLOOD").await;
+            submit(&mut client, &session, "JOIN voice").await;
             session
         });
     (session, Box::new(gateway))
+}
+
+async fn open(client: &mut Gateway, text: &str) -> String {
+    let created = client
+        .call(
+            "session.create",
+            json!({"source":"cli","client":{"name":"sidevoice-roundtrip","version":"0"},
+                "request_id":uuid::Uuid::new_v4().to_string()}),
+        )
+        .await
+        .unwrap();
+    let session = created["session_id"]
+        .as_str()
+        .expect("the session's id")
+        .to_owned();
+    submit(client, &session, text).await;
+    session
+}
+
+async fn submit(client: &mut Gateway, session: &str, text: &str) {
+    client
+        .call(
+            "prompt.submit",
+            json!({"session_id":session,"submission_id":uuid::Uuid::new_v4().to_string(),"text":text}),
+        )
+        .await
+        .unwrap();
 }

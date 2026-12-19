@@ -185,9 +185,11 @@ impl World {
             );
             std::thread::sleep(Duration::from_millis(25));
         }
-        let delivered = self
-            .row(thread, "user", token)
-            .expect("the delivered message is in the core's history");
+        // Confirmed once the agent shows it took the message in: for one handed to a running turn, when that turn settles.
+        let delivered = until("the delivered message is confirmed read", 30, || {
+            self.row(thread, "user", token)
+                .filter(|row| row["status"] == "read")
+        });
         assert_eq!(delivered["status"], "read", "{delivered}");
         // Taken into the running turn, not queued behind it: the connector says which route a message took (Codex: steer,
         // or queue for the next turn), and the conversation never went idle between acceptance and the token (a gap

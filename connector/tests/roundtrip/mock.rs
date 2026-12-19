@@ -8,6 +8,7 @@
 //!   the message's `[sidevoice ...]` tag line;
 //! - `SLOW`: wait [`SLOW`], then call `voice_say` with `SLOW-step`: a turn that stays busy while a message is injected;
 //! - `JOIN`: call `voice_connect`;
+//! - `FLOOD` (chat completions only): a long text, streamed word by word, to fill an agent's event buffer;
 //! - anything else, and every request without those tools (title generation, quota probes): the text `mock reply`.
 //!
 //! A new harness whose agent speaks one of the three APIs needs nothing here. A fourth API is one `parse_*` and one
@@ -23,6 +24,9 @@ use std::time::Duration;
 
 /// How long a `SLOW` turn stays busy.
 pub const SLOW: Duration = Duration::from_secs(8);
+
+/// A reply of many streamed words: more frames than Hermes's replay buffer holds (512).
+static FLOOD: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| "word ".repeat(700));
 
 /// How long any answer takes: a turn must last longer than the test's polling to be seen working.
 const THINK: Duration = Duration::from_millis(1500);
@@ -172,6 +176,10 @@ fn script(request: &Request, done: &mut HashSet<String>) -> (Reply, Duration) {
         let number = |name: &str| field(name).and_then(|value| value.parse::<u64>().ok());
         let say = |said: &str| json!({"text": said, "session_id": field("session_id"), "revision": number("revision"), "epoch": number("epoch")});
         let words = message.split_once(']').map_or(message, |(_, words)| words); // the person's words, not the tag line
+        if token(words).is_none() && words.contains("FLOOD") {
+            done.insert(key);
+            return (Reply::Text(FLOOD.as_str()), Duration::ZERO);
+        }
         let (name, args, wait) = match (token(words), words) {
             (Some(token), _) => ("voice_say", say(&token), THINK),
             (None, words) if words.contains("SLOW") => ("voice_say", say("SLOW-step"), SLOW),
@@ -383,7 +391,9 @@ fn render_chat(model: &str, reply: &Reply) -> (&'static str, String) {
     };
     let mut out = match reply {
         Reply::Text(text) => {
-            chunk(json!({"role":"assistant","content":text}), None)
+            text.split_inclusive(' ')
+                .map(|word| chunk(json!({"role":"assistant","content":word}), None))
+                .collect::<String>()
                 + &chunk(json!({}), Some("stop"))
         }
         Reply::Call { tool, args } => {
