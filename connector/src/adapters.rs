@@ -31,10 +31,12 @@ macro_rules! adapters {
 // The composition root: the one place outside each adapter's own module that names the adapters Sidevoice ships, in
 // the order the agent list shows them.
 adapters! {
+    grok,
     cursor,
     claude,
     codex,
     openclaw,
+    copilot,
     opencode,
 }
 

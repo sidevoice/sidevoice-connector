@@ -28,8 +28,6 @@ futures-util = "0.3"
 # The login name for the Windows task scheduler (src/platform/service).
 whoami = "2"
 hex = "0.4"
-# Basic authentication to OpenCode's background service (src/adapters/opencode.rs).
-base64 = "0.23"
 libc = "0.2"
 qrcodegen = "1.8"
 rmcp = { version = "3.5.1", features = ["server", "transport-io", "schemars"] }
@@ -81,6 +79,11 @@ dunce = "1"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 # Third parties' endpoints (src/platform/foreign): the same transport as the local channel, a Unix socket or a named pipe.
 interprocess = { version = "2.4", features = ["tokio"] }
+# Grok Build's agent-host daemon speaks Connect (JSON) over HTTP/2 on such an endpoint (src/adapters/grok/daemon.rs):
+# the hyper project's HTTP/2 client, and its `http` request type.
+h2 = "0.4"
+base64 = "0.23"
+http = "1"
 
 [features]
 # What tests do to files and the program never does (`sidevoice-platform`'s `TestFiles`, re-exported as
