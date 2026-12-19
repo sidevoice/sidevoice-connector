@@ -46,13 +46,12 @@ pub const HOME: AgentHome = AgentHome {
 };
 
 /// The extension, with `CONFIG` filled in: how to start the connector's MCP server, and the inbox directory. Pi
-/// shows MCP tools to the model through a code tool unless the server is `direct`.
+/// shows MCP tools to the model through a code tool unless the server is `direct`. It rewrites `alive` in the
+/// inbox on every poll: an inbox whose `alive` is older than `STALE` is a killed Pi's.
 const EXTENSION: &str = r#"import fs from "node:fs";
 import path from "node:path";
 
 const CONFIG = __CONFIG__;
-
-const STALE_MS = 2000;
 
 export default function (pi) {
   let inbox;
@@ -62,21 +61,23 @@ export default function (pi) {
     close();
     const id = ctx.sessionManager.getSessionId();
     inbox = path.join(CONFIG.inbox, id);
+    const alive = path.join(inbox, "alive");
     try {
       // What a killed Pi left is stale: its messages are not this session's. A reload's are fresh and kept.
-      if (Date.now() - fs.statSync(inbox).mtimeMs > STALE_MS) fs.rmSync(inbox, { recursive: true, force: true });
-    } catch {}
-    fs.mkdirSync(inbox, { recursive: true, mode: 0o700 });
+      if (Date.now() - fs.statSync(alive).mtimeMs > __STALE_MS__) fs.rmSync(inbox, { recursive: true, force: true });
+    } catch {
+      fs.rmSync(inbox, { recursive: true, force: true });
+    }
     pi.registerMcpServer("sidevoice", {
       command: CONFIG.command,
       args: CONFIG.args,
       env: { ...CONFIG.env, SIDEVOICE_PI_SESSION: id },
       exposure: "direct",
     });
-    timer = setInterval(() => {
+    const poll = () => {
       try {
-        const now = new Date();
-        fs.utimesSync(inbox, now, now);
+        fs.mkdirSync(inbox, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(alive, String(Date.now()));
         for (const name of fs.readdirSync(inbox).filter((name) => name.endsWith(".msg")).sort()) {
           const file = path.join(inbox, name);
           const text = fs.readFileSync(file, "utf8");
@@ -84,7 +85,9 @@ export default function (pi) {
           pi.sendUserMessage(text, { deliverAs: "steer" });
         }
       } catch {}
-    }, 200);
+    };
+    poll();
+    timer = setInterval(poll, 200);
     timer.unref();
   });
   pi.on("session_shutdown", close);
@@ -146,14 +149,18 @@ impl Sessions {
 /// Counts the messages this process sends, so two in the same instant get two files.
 static SENT: AtomicU64 = AtomicU64::new(0);
 
-/// How long an inbox may go untouched and still be a running session's: the extension touches it every 200 ms.
+/// How long an inbox's `alive` file may go untouched and still be a running session's (the extension rewrites it
+/// every 200 ms). The extension gets the same number.
 const STALE: Duration = Duration::from_secs(2);
 
-/// Whether the extension is running for this inbox: it exists and was touched lately. A killed Pi leaves it behind.
+/// Whether the extension is running for this inbox: it touched `alive` lately (a time in the future counts as
+/// fresh). The inbox itself says nothing: the connector's own sends change it.
 fn joined(inbox: &std::path::Path) -> bool {
-    fs::metadata(inbox)
+    fs::metadata(inbox.join("alive"))
         .and_then(|meta| meta.modified())
-        .is_ok_and(|touched| touched.elapsed().is_ok_and(|age| age < STALE))
+        .is_ok_and(|touched| {
+            touched.elapsed().is_ok_and(|age| age < STALE) || touched > SystemTime::now()
+        })
 }
 
 fn home(profile: &Profile) -> &std::path::Path {
@@ -310,7 +317,9 @@ fn extension(host: &dyn AgentHost) -> String {
         "env": host.mcp_env(),
         "inbox": inbox_dir(host.profile()),
     });
-    EXTENSION.replace("__CONFIG__", &config.to_string())
+    EXTENSION
+        .replace("__CONFIG__", &config.to_string())
+        .replace("__STALE_MS__", &STALE.as_millis().to_string())
 }
 
 fn extension_file(profile: &Profile) -> PathBuf {
@@ -470,7 +479,7 @@ mod tests {
                 client_capabilities: &Value::Null,
             })
         };
-        let pi = json!({"name":"pi","version":"1.10.0"});
+        let pi = json!({"name":"pi","version":"x"});
         let found = call(&pi, Some("01a28b57-5134")).unwrap().unwrap();
         assert_eq!(
             (found.harness.as_str(), found.id.as_str()),
@@ -531,7 +540,11 @@ mod tests {
         Pi.connect(&host).await.unwrap();
         assert_eq!(registered(&host), Registered::Registered);
         let text = fs::read_to_string(extension_file(host.profile())).unwrap();
-        assert!(text.contains("/nowhere/sidevoice") && !text.contains("__CONFIG__"));
+        assert!(
+            text.contains("/nowhere/sidevoice")
+                && !text.contains("__CONFIG__")
+                && !text.contains("__STALE_MS__")
+        );
         fs::write(extension_file(host.profile()), "// an older Sidevoice").unwrap();
         assert_eq!(registered(&host), Registered::Outdated);
         Pi.connect(&host).await.unwrap();
@@ -559,12 +572,21 @@ mod tests {
         Files::ensure_private_dir(&extension_dir(&profile)).unwrap();
         Files::ensure_private_dir(&inbox_dir(&profile)).unwrap();
         Files::ensure_private_dir(&inbox).unwrap();
+        assert!(matches!(
+            sessions.send(&conversation, &message).await,
+            Sent::Refused(Limit::Unreachable(_))
+        ));
+        let alive = fs::File::create(inbox.join("alive")).unwrap();
         assert_eq!(sessions.send(&conversation, &message).await, Sent::Accepted);
         assert_eq!(sessions.send(&conversation, &message).await, Sent::Accepted);
-        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 2);
-        // A killed Pi stops touching its inbox: the session is not reachable any more.
-        fs::File::open(&inbox)
-            .unwrap()
+        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 3);
+        // Sends change the inbox, not `alive`; a time in the future is fresh.
+        alive
+            .set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        assert!(joined(&inbox));
+        // A killed Pi stops touching `alive`: the session is not reachable any more.
+        alive
             .set_modified(SystemTime::now() - Duration::from_secs(10))
             .unwrap();
         assert!(matches!(
