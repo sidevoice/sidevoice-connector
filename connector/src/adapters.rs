@@ -34,6 +34,7 @@ adapters! {
     grok,
     claude,
     codex,
+    openclaw,
 }
 
 /// The adapter of harness `id`, if Sidevoice ships one.
