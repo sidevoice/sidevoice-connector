@@ -8,7 +8,7 @@
 use super::driver::{World, MODEL};
 use super::support::{connector_ipc, until, Process};
 use serde_json::json;
-use sidevoice_connector::adapters::openclaw::Link;
+use sidevoice_connector::adapters::openclaw::request;
 use std::any::Any;
 use std::process::Stdio;
 
@@ -104,24 +104,27 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
     let connector = connector_ipc(&world.profile.connector_endpoint(), "status")
         .is_none()
         .then(|| world.profile.start_connector());
-    let mut link = Link::open(port, Some(token)).expect("the gateway");
-    let key = link
-        .call("sessions.create", json!({"agentId":"main"}))
-        .unwrap()["key"]
+    let key = request(port, token, "sessions.create", json!({"agentId":"main"})).unwrap()["key"]
         .as_str()
         .expect("the session's key")
         .to_owned();
-    link.call(
+    request(
+        port,
+        token,
         "chat.send",
         json!({"sessionKey":key,"message":"JOIN voice","idempotencyKey":"join"}),
     )
     .unwrap();
     // The first turn is over when the model has answered the tool's result and the session runs nothing.
     until("the first turn ends", 120, || {
-        let session = link.call("sessions.describe", json!({"key":key})).ok()?;
-        let history = link
-            .call("chat.history", json!({"sessionKey":key,"limit":10}))
-            .ok()?;
+        let session = request(port, token, "sessions.describe", json!({"key":key})).ok()?;
+        let history = request(
+            port,
+            token,
+            "chat.history",
+            json!({"sessionKey":key,"limit":10}),
+        )
+        .ok()?;
         (session["session"]["hasActiveRun"] == false
             && history["messages"]
                 .as_array()

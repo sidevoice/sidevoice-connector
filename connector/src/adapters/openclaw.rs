@@ -5,8 +5,8 @@
 //! `openclaw.json`.
 //!
 //! OpenClaw tells its MCP servers nothing about the session calling, so a join finds it from the Gateway's side: the
-//! one running session whose last step is a call of Sidevoice's `voice_connect`. Two sessions joining at the same
-//! moment cannot be told apart: the second tries again.
+//! one running session whose last step is a call of a Sidevoice tool still without its result. Two sessions joining at the same
+//! moment cannot be told apart: both calls fail, and each agent calls `voice_connect` again.
 //!
 //! Not covered: OpenClaw run without a Gateway (`openclaw chat`, `tui --local`, `agent --local`): nothing outside
 //! its process can reach it. A Gateway that keeps its token anywhere but `openclaw.json` (a SecretRef, an
@@ -35,7 +35,7 @@ use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 /// The MCP client name OpenClaw announces, and the server's name in it (so the tool is `sidevoice__voice_connect`).
 const CLIENT: &str = "openclaw-bundle-mcp";
 const SERVER: &str = "sidevoice";
-const JOIN_TOOL: &str = "sidevoice__voice_connect";
+const TOOLS: &str = "sidevoice__";
 const DEFAULT_PORT: u16 = 18789;
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -117,8 +117,11 @@ impl Harness for Sessions {
                 id,
                 agent: Agent::default(),
             })),
+            Err(joining) if joining.is_empty() => bail!(
+                "OpenClaw did not say which session is calling: none of its Gateway's sessions is calling a Sidevoice tool"
+            ),
             Err(joining) => bail!(
-                "OpenClaw did not say which session is calling: {} sessions of its Gateway are running {JOIN_TOOL}",
+                "OpenClaw did not say which session is calling: {} sessions of its Gateway are calling a Sidevoice tool at the same moment. None joined; call voice_connect again",
                 joining.len()
             ),
         }
@@ -198,23 +201,44 @@ impl Harness for Sessions {
     }
 }
 
-/// Whether a session's recent history ends in a call of the join tool that has no result yet.
+/// Whether a session's last assistant message calls a Sidevoice tool that has no result yet (the other tools called
+/// beside it may already have theirs). `voice_connect` is one; so is the first `voice_say` of an MCP server OpenClaw has
+/// restarted, which is how that one rejoins by itself.
 fn is_joining(history: &Value) -> bool {
-    history["messages"]
+    let messages = history["messages"]
         .as_array()
-        .and_then(|messages| messages.last())
-        .is_some_and(|last| {
-            last["role"] == "assistant"
-                && last["content"].as_array().is_some_and(|blocks| {
-                    blocks
-                        .iter()
-                        .any(|block| block["type"] == "toolCall" && block["name"] == JOIN_TOOL)
-                })
+        .map_or(&[][..], Vec::as_slice);
+    let Some(last) = messages
+        .iter()
+        .rposition(|message| message["role"] == "assistant")
+    else {
+        return false;
+    };
+    messages[last]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| {
+            block["type"] == "toolCall"
+                && block["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with(TOOLS))
+        })
+        .any(|call| {
+            !messages[last..].iter().any(|message| {
+                message["role"] == "toolResult" && message["toolCallId"] == call["id"]
+            })
         })
 }
 
+/// One request to the Gateway at `port`, for the round-trip suite (tests/roundtrip): not the connector's API.
+#[cfg(feature = "test-support")]
+pub fn request(port: u16, token: &str, method: &str, params: Value) -> Result<Value> {
+    Link::open(port, Some(token))?.call(method, params)
+}
+
 /// A connection to the Gateway, as a local operator (`client.mode` `backend` needs no device pairing on loopback).
-pub struct Link {
+struct Link {
     socket: WebSocket<TcpStream>,
     requests: u64,
 }
@@ -241,7 +265,7 @@ impl Link {
     }
 
     /// Connects to the Gateway at `127.0.0.1:port` and signs in with `token`.
-    pub fn open(port: u16, token: Option<&str>) -> Result<Self> {
+    fn open(port: u16, token: Option<&str>) -> Result<Self> {
         let stream =
             TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), LIMIT)?;
         stream.set_read_timeout(Some(LIMIT))?;
@@ -274,7 +298,7 @@ impl Link {
 
     /// One request and its answer's payload; events the Gateway sends meanwhile are not ours. A refusal names its code
     /// only: its message may quote what was sent.
-    pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         self.requests += 1;
         let id = format!("r{}", self.requests);
         self.socket.send(Message::text(
@@ -323,7 +347,9 @@ fn read_config(profile: &Profile) -> Result<Option<Value>> {
 fn write_config(profile: &Profile, config: &Value) -> Result<()> {
     let file = config_file(profile);
     let dir = file.parent().context("state directory")?;
-    std::fs::create_dir_all(dir)?;
+    if !dir.exists() {
+        Files::ensure_private_dir(dir)?;
+    }
     Files::check_user_directory(dir)?;
     let mut bytes = serde_json::to_vec_pretty(config)?;
     bytes.push(b'\n');
@@ -495,18 +521,34 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_joining_while_its_last_step_is_the_join_call() {
-        let call = |name: &str| json!({"role":"assistant","content":[{"type":"text","text":"x"},{"type":"toolCall","name":name,"arguments":{}}]});
+    fn a_session_is_joining_while_a_sidevoice_call_of_its_last_message_has_no_result() {
+        let call =
+            |name: &str, id: &str| json!({"type":"toolCall","id":id,"name":name,"arguments":{}});
+        let said = |blocks: Vec<Value>| json!({"role":"assistant","content":blocks});
+        let result = |id: &str| json!({"role":"toolResult","toolCallId":id});
         let history = |messages: Vec<Value>| json!({"messages":messages});
+        let join = call("sidevoice__voice_connect", "a");
         assert!(is_joining(&history(vec![
             json!({"role":"user"}),
-            call(JOIN_TOOL)
+            said(vec![join.clone()])
+        ])));
+        assert!(is_joining(&history(vec![said(vec![call(
+            "sidevoice__voice_say",
+            "a"
+        )])])));
+        // Another tool beside it answered first: the join call is still waiting.
+        assert!(is_joining(&history(vec![
+            said(vec![call("other__tool", "b"), join.clone()]),
+            result("b")
         ])));
         assert!(!is_joining(&history(vec![
-            call(JOIN_TOOL),
-            json!({"role":"toolResult"})
+            said(vec![join.clone()]),
+            result("a")
         ])));
-        assert!(!is_joining(&history(vec![call("other__voice_connect")])));
+        assert!(!is_joining(&history(vec![said(vec![call(
+            "other__voice_say",
+            "a"
+        )])])));
         assert!(!is_joining(&history(vec![
             json!({"role":"assistant","content":"text"})
         ])));

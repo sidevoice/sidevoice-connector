@@ -36,11 +36,12 @@ impl BenchSetup<'_> {
 }
 
 /// The CLIs the bench looks for, by harness id.
-fn programs() -> [(&'static str, &'static Programs); 3] {
+fn programs() -> [(&'static str, &'static Programs); 4] {
     [
         ("claude", &super::claude::PROGRAMS),
         ("codex", &super::codex::PROGRAMS),
         ("cursor", &super::cursor::PROGRAMS),
+        ("openclaw", &super::openclaw::PROGRAMS),
     ]
 }
 
