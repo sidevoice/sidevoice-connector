@@ -1696,6 +1696,7 @@ version = "0.23.1"
 dependencies = [
  "anyhow",
  "backtrace",
+ "base64",
  "chrono",
  "clap",
  "ctor",

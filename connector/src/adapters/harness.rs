@@ -256,6 +256,8 @@ impl Registry {
     pub fn standard(profile: &Profile) -> Self {
         Self::new(vec![
             Arc::new(super::cursor::Chats::default()),
+            // Its client name is its own: ahead of the agents that read an environment its service may have inherited.
+            Arc::new(super::opencode::Sessions::new(profile.clone())),
             Arc::new(super::claude::Sessions::default()),
             Arc::new(super::codex::Threads::new(profile.clone())),
         ])
@@ -295,6 +297,7 @@ impl Registry {
         [super::claude::HOME, super::codex::HOME]
             .into_iter()
             .chain(super::cursor::HOMES)
+            .chain([super::opencode::STATE_HOME])
             .collect()
     }
 

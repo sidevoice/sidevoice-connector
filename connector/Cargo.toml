@@ -28,6 +28,8 @@ futures-util = "0.3"
 # The login name for the Windows task scheduler (src/platform/service).
 whoami = "2"
 hex = "0.4"
+# Basic authentication to OpenCode's background service (src/adapters/opencode.rs).
+base64 = "0.23"
 libc = "0.2"
 qrcodegen = "1.8"
 rmcp = { version = "3.5.1", features = ["server", "transport-io", "schemars"] }

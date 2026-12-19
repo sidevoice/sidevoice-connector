@@ -21,6 +21,7 @@ mod claude;
 mod codex;
 mod driver;
 mod mock;
+mod opencode;
 
 #[test]
 #[ignore = "needs the pinned core and a Claude Code CLI: see the header"]
@@ -33,4 +34,16 @@ fn claude_code() {
 #[ignore = "needs the pinned core and a Codex CLI: see the header"]
 fn codex() {
     driver::run(&codex::Codex);
+}
+
+#[test]
+#[ignore = "needs the pinned core and an OpenCode 2 CLI (`@opencode/cli`): see the header"]
+fn opencode() {
+    driver::run(&opencode::OpenCode);
+}
+
+#[test]
+#[ignore = "needs the pinned core and an OpenCode 2 CLI (`@opencode/cli`): see the header"]
+fn opencode_busy_steer() {
+    opencode::busy_steer();
 }
