@@ -1,5 +1,5 @@
 //! The harness interface: what Sidevoice does with an agent's conversation. One implementation per agent (Claude
-//! Code, Codex, Cursor, …), found by its id; how each one does it (sockets, CLIs, transcripts, its own cache) stays
+//! Code, Codex, Grok Build, …), found by its id; how each one does it (sockets, CLIs, transcripts, its own cache) stays
 //! inside it.
 
 use super::registration::Registration;
@@ -171,10 +171,6 @@ pub enum Limit {
     NoRoute(String),
     /// The agent's own settings hold or refuse messages from other processes.
     InboundBlockedByPermissions { reason: String, remedy: String },
-    /// The agent's bridge for messages is not running.
-    BridgeNotConnected,
-    /// The agent has not yet recorded which of its chats this conversation is.
-    ChatNotFound,
     /// The way in cannot be found or opened now (its record is gone, its token is missing); it may come back.
     Unreachable(String),
     /// The way in failed this time; trying again may work.
@@ -187,8 +183,6 @@ impl Limit {
         match self {
             Self::NoRoute(_) => "no_route",
             Self::InboundBlockedByPermissions { .. } => "inbound_blocked_by_permissions",
-            Self::BridgeNotConnected => "bridge_not_connected",
-            Self::ChatNotFound => "chat_not_found",
             Self::Unreachable(_) => "unreachable",
             Self::Failed(_) => "failed",
         }
@@ -199,8 +193,6 @@ impl Limit {
         match self {
             Self::NoRoute(why) | Self::Unreachable(why) | Self::Failed(why) => why.clone(),
             Self::InboundBlockedByPermissions { reason, remedy } => format!("{reason} {remedy}"),
-            Self::BridgeNotConnected => "the agent's Desktop Bridge is not running".into(),
-            Self::ChatNotFound => "waiting for the agent to record this chat's join call".into(),
         }
     }
 }
@@ -252,12 +244,10 @@ impl Registry {
     }
 
     /// The harnesses Sidevoice ships, in the order a call is identified: Grok first, since its MCP client calls itself
-    /// Cursor (and an error of its own stops the search); then Cursor, since a Cursor started from another agent's
-    /// terminal inherits that agent's environment.
+    /// Cursor (and an error of its own stops the search), then the agents that read the environment a call inherits.
     pub fn standard(profile: &Profile) -> Self {
         Self::new(vec![
             Arc::new(super::grok::Sessions::new(profile.clone())),
-            Arc::new(super::cursor::Chats::default()),
             Arc::new(super::claude::Sessions::default()),
             Arc::new(super::codex::Threads::new(profile.clone())),
         ])
@@ -296,19 +286,19 @@ impl Registry {
     pub fn homes() -> Vec<AgentHome> {
         [super::claude::HOME, super::codex::HOME, super::grok::HOME]
             .into_iter()
-            .chain(super::cursor::HOMES)
             .collect()
     }
 
-    /// A harness whose registration edits the agent's file, so it connects without its CLI: for tests.
+    /// A harness whose CLI the tests play with a stand-in (`test_support::stand_in`): for tests.
     #[cfg(test)]
-    pub fn without_cli() -> &'static str {
-        super::cursor::Chats::default().id()
+    pub fn with_stand_in() -> &'static str {
+        "codex"
     }
 
     /// Prefixes of conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
+    /// No shipped harness has ids of that kind.
     pub fn private_id_prefixes() -> Vec<&'static str> {
-        vec![super::cursor::EDITOR_PREFIX]
+        Vec::new()
     }
 
     /// Whether the MCP client (its `clientInfo` and capabilities) serves several of its chats through one server,
@@ -318,9 +308,7 @@ impl Registry {
         client_capabilities: &Value,
         profile: &Profile,
     ) -> bool {
-        super::cursor::is_cursor_client(client)
-            && super::cursor::is_editor(client_capabilities)
-            && !super::grok::served_by_window(profile)
+        super::grok::is_agents_window(client, client_capabilities, profile)
     }
 }
 

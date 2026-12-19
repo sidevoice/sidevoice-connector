@@ -29,10 +29,9 @@ async fn command_output_limit_reports_truncation_instead_of_parsing_prefix() {
 async fn failed_watched_capture_keeps_the_last_scan_and_recovery_reconciles_all() {
     let _turn = agent_env().await;
     let fixture = Fixture::new();
-    let _no_cursor_override = EnvGuard::set("SIDEVOICE_CURSOR_BIN", std::ffi::OsStr::new(""));
     let bin = fixture.root.join("login-bin");
     private_mkdir(&bin);
-    for name in ["claude", "cursor-agent"] {
+    for name in ["claude", "codex"] {
         Script::default().make(&bin.join(target::exe_name(name)));
     }
     let shell = fixture.root.join(target::exe_name("login-shell"));
@@ -50,9 +49,9 @@ async fn failed_watched_capture_keeps_the_last_scan_and_recovery_reconciles_all(
     );
     let first = host.handle("agents.list", json!({"rescan":true})).await;
     assert!(listed_ids(&first).contains(&"claude".into()), "{first}");
-    assert!(listed_ids(&first).contains(&"cursor".into()), "{first}");
+    assert!(listed_ids(&first).contains(&"codex".into()), "{first}");
     failing(&shell);
-    let failed = host.handle("agents.list", json!({"watch":"cursor"})).await;
+    let failed = host.handle("agents.list", json!({"watch":"codex"})).await;
     assert_eq!(failed["scan_failed"], true, "{failed}");
     assert_eq!(listed_ids(&failed), listed_ids(&first), "{failed}");
     let cached = host.handle("agents.list", json!({})).await;
@@ -62,13 +61,13 @@ async fn failed_watched_capture_keeps_the_last_scan_and_recovery_reconciles_all(
     login_shell(&shell, &bin.to_string_lossy());
     // What is installed changed while the capture was failing: recovery must look at every agent again.
     fs::remove_file(bin.join(target::exe_name("claude"))).unwrap();
-    let recovered = host.handle("agents.list", json!({"watch":"cursor"})).await;
+    let recovered = host.handle("agents.list", json!({"watch":"codex"})).await;
     assert!(
         !listed_ids(&recovered).contains(&"claude".into()),
         "{recovered}"
     );
     assert!(
-        listed_ids(&recovered).contains(&"cursor".into()),
+        listed_ids(&recovered).contains(&"codex".into()),
         "{recovered}"
     );
     assert_eq!(recovered["scan_failed"], false, "{recovered}");
@@ -85,9 +84,9 @@ async fn actions_refuse_while_the_last_scan_failed_instead_of_trusting_the_cache
     let fixture = Fixture::new();
     let bin = fixture.root.join("bin");
     private_mkdir(&bin);
-    let cursor = bin.join(target::exe_name("cursor"));
-    prints(&cursor, "Cursor 3.22.12\n");
-    let _cursor_bin = EnvGuard::set("SIDEVOICE_CURSOR_BIN", cursor.as_os_str());
+    let codex = bin.join(target::exe_name("codex"));
+    prints(&codex, "codex-cli 0.1.0\n");
+    let _codex_bin = EnvGuard::set("SIDEVOICE_CODEX_BIN", codex.as_os_str());
     write_json(
         &fixture.profile.data.join("agents.json"),
         &json!({
@@ -101,7 +100,7 @@ async fn actions_refuse_while_the_last_scan_failed_instead_of_trusting_the_cache
     failing(&broken);
     let _shell = EnvGuard::set("SHELL", broken.as_os_str());
     for action in ["agents.connect", "agents.disconnect"] {
-        let refused = host.handle(action, json!({"id":"cursor"})).await;
+        let refused = host.handle(action, json!({"id":"codex"})).await;
         assert_eq!(
             refused.pointer("/error/key"),
             Some(&json!("agents.scan-failed")),
@@ -157,41 +156,9 @@ async fn only_a_scan_of_every_agent_clears_a_recorded_failure() {
     host.shutdown().await;
 }
 
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn public_marker_evidence_names_kind_without_home_path() {
-    let _turn = agent_env().await;
-    let fixture = Fixture::new();
-    let _no_cli = EnvGuard::set("SIDEVOICE_CURSOR_BIN", std::ffi::OsStr::new(""));
-    private_mkdir(&fixture.profile.home.join(".local/share/cursor"));
-    let host = HostAgents::with_selected(fixture.profile.clone(), fixture.selected());
-    let listed = host.handle("agents.list", json!({"rescan":true})).await;
-    assert_eq!(
-        row(&listed, "cursor")["evidence"],
-        json!([{"kind":"install_dir"}])
-    );
-    assert!(!row(&listed, "cursor")["evidence"]
-        .to_string()
-        .contains(&fixture.profile.home.to_string_lossy().to_string()));
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn cursor_cli_without_a_configuration_directory_is_not_connected_rather_than_unreadable() {
-    let _turn = agent_env().await;
-    let fixture = Fixture::new();
-    fs::remove_dir_all(crate::adapters::cursor::config_home(&fixture.profile)).ok();
-    let host = HostAgents::with_selected(fixture.profile.clone(), fixture.selected());
-    let listed = host.handle("agents.list", json!({"rescan":true})).await;
-    assert_eq!(row(&listed, "cursor")["registration"], "not-connected");
-    host.shutdown().await;
-}
-
 struct Fixture {
     root: PathBuf,
     profile: Profile,
-    /// Cursor installed: its CLI, which `SIDEVOICE_CURSOR_BIN` names while the fixture lives.
-    _cursor: EnvGuard,
     _shell: EnvGuard,
 }
 
@@ -203,7 +170,7 @@ pub(crate) async fn agent_env() -> tokio::sync::MutexGuard<'static, ()> {
     AGENT_ENV.lock().await
 }
 
-/// The same turn, for a test with no runtime: every fixture installs a Cursor CLI stand-in through those variables.
+/// The same turn, for a test with no runtime: a fixture installs none, and a test sets the ones it needs.
 fn agent_env_blocking() -> tokio::sync::MutexGuard<'static, ()> {
     AGENT_ENV.blocking_lock()
 }
@@ -250,10 +217,10 @@ impl Fixture {
         ));
         private_mkdir(&root);
         let root = root.canonicalize().unwrap();
-        for name in ["home", "claude", "codex", "cursor", "xdg", "sidevoice"] {
+        for name in ["home", "claude", "codex", "xdg", "sidevoice"] {
             private_mkdir(&root.join(name));
         }
-        for name in ["cursor/config", "cursor/data", "xdg/config", "xdg/data"] {
+        for name in ["xdg/config", "xdg/data"] {
             private_mkdir(&root.join(name));
         }
         private_mkdir(&root.join("sidevoice/core"));
@@ -262,8 +229,6 @@ impl Fixture {
             (Environment::HOME, path("home")),
             ("CLAUDE_CONFIG_DIR", path("claude")),
             ("CODEX_HOME", path("codex")),
-            ("CURSOR_CONFIG_DIR", path("cursor/config")),
-            ("CURSOR_DATA_DIR", path("cursor/data")),
             ("XDG_CONFIG_HOME", path("xdg/config")),
             ("SIDEVOICE_DATA_DIR", path("sidevoice")),
         ];
@@ -277,27 +242,14 @@ impl Fixture {
             &crate::adapters::Registry::homes(),
         )
         .unwrap();
-        let cursor = root
-            .join("cursor-bin")
-            .join(target::exe_name("cursor-agent"));
-        private_mkdir(cursor.parent().unwrap());
-        Script::default().make(&cursor);
-        let _cursor = EnvGuard::set("SIDEVOICE_CURSOR_BIN", cursor.as_os_str());
         let shell = root.join(target::exe_name("fixture-login-shell"));
         login_shell(&shell, "/usr/bin");
         let _shell = EnvGuard::set("SHELL", shell.as_os_str());
         Self {
             root,
             profile,
-            _cursor,
             _shell,
         }
-    }
-
-    fn cursor(&self) -> PathBuf {
-        self.root
-            .join("cursor-bin")
-            .join(target::exe_name("cursor-agent"))
     }
 
     fn selected(&self) -> InstalledCommand {
@@ -388,112 +340,8 @@ fn row<'a>(answer: &'a Value, id: &str) -> &'a Value {
         .unwrap()
 }
 
-const BRIDGE_MESSAGE: &str = "Voice in the Cursor editor needs Cursor's Desktop Bridge: in Cursor, open Settings › Beta, enable “Allow CLI to access desktop agents”, then restart Cursor.";
-const UNSUPPORTED_MESSAGE: &str = "Cursor editor voice is not supported on this computer.";
-
-/// Asks for the Cursor row until its readiness is `state`: the bridge is looked for in the background, so the first
-/// answer is provisional.
-async fn cursor_readiness_settles(host: &Arc<HostAgents>, state: &str) -> Value {
-    tokio::time::timeout(StdDuration::from_secs(60), async {
-        loop {
-            let answer = host.handle("agents.list", json!({"watch":"cursor"})).await;
-            if row(&answer, "cursor")["readiness"]["state"] == state {
-                break row(&answer, "cursor")["readiness"].clone();
-            }
-            tokio::time::sleep(StdDuration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap()
-}
-
-#[tokio::test]
-async fn cursor_agent_row_exposes_readiness_codes_and_fallbacks_without_private_data() {
-    use crate::platform::ipc::{Address, Channel, Channels, Endpoint};
-    let _turn = agent_env().await;
-    let fixture = Fixture::new();
-    let bin = fixture.root.join("bin");
-    private_mkdir(&bin);
-    let cursor = bin.join(target::exe_name("cursor"));
-    prints(&cursor, "Cursor 3.22.12\n");
-    let _cursor_bin = EnvGuard::set("SIDEVOICE_CURSOR_BIN", cursor.as_os_str());
-    write_json(
-        &fixture.profile.data.join("agents.json"),
-        &json!({
-            "version":1,"scanned_at":null,"login_path":bin,"binaries":{},"seen":{},"dismissed":{}
-        }),
-    );
-    let host = HostAgents::with_selected(fixture.profile.clone(), fixture.selected());
-    // Until the first look at the bridge has finished, the answer is provisional.
-    let missing = host.handle("agents.list", json!({"watch":"cursor"})).await;
-    assert_eq!(
-        &row(&missing, "cursor")["readiness"],
-        &json!({"state":"needs_attention","reasons":[{"code":"cursor.bridge_not_running","message":BRIDGE_MESSAGE}]})
-    );
-    // Neither the app nor a bridge: not supported here.
-    assert_eq!(
-        cursor_readiness_settles(&host, "unsupported").await,
-        json!({"state":"unsupported","reasons":[{"code":"cursor.unsupported","message":UNSUPPORTED_MESSAGE}]})
-    );
-
-    let dir = fixture.profile.home.join(".cursor/desktop-bridge");
-    private_mkdir(&fixture.profile.home.join(".cursor"));
-    private_mkdir(&dir);
-    // The route this OS publishes for the bridge (a Unix socket path, a `\\.\pipe\…` name).
-    let endpoint = Endpoint::new(&fixture.root, "bridge");
-    let _listener = Channels::listen(&endpoint).unwrap();
-    let socket = endpoint.to_string();
-    write_json(
-        &dir.join("one.json"),
-        &json!({
-            "protocolVersion":1,"pid":std::process::id(),"socketPath":socket,
-            "token":"secret-token","userDataDir":fixture.root.join("private-cursor-data")
-        }),
-    );
-    let bridge = cursor_readiness_settles(&host, "ready").await;
-    assert_eq!(bridge, json!({"state":"ready","reasons":[]}));
-    let serialized = bridge.to_string();
-    assert!(!serialized.contains(&fixture.root.to_string_lossy().to_string()));
-    assert!(!serialized.contains("secret-token"));
-}
-
-#[tokio::test]
-async fn cursor_readiness_distinguishes_cli_only_from_editor() {
-    use crate::adapters::markers::Root;
-    let _turn = agent_env().await;
-    let fixture = Fixture::new();
-    let bin = fixture.root.join("bin");
-    private_mkdir(&bin);
-    let _path = EnvGuard::set("PATH", bin.as_os_str());
-    let cli = bin.join(target::exe_name("cursor-agent"));
-    prints(&cli, "cursor-agent 1.0.0\n");
-    write_json(
-        &fixture.profile.data.join("agents.json"),
-        &json!({
-            "version":1,"scanned_at":null,"login_path":bin,"binaries":{},"seen":{},"dismissed":{}
-        }),
-    );
-    let host = HostAgents::with_selected(fixture.profile.clone(), fixture.selected());
-    assert_eq!(
-        cursor_readiness_settles(&host, "unsupported").await,
-        json!({"state":"unsupported","reasons":[{"code":"cursor.unsupported","message":UNSUPPORTED_MESSAGE}]})
-    );
-
-    // A home-root install makes the missing bridge something to fix. Windows uses
-    // SHGetKnownFolderPath via dirs::data_local_dir(), which ignores LOCALAPPDATA overrides.
-    // Its installed-editor case is covered with injected Roots in bridge_setup's probe tests.
-    let Some(marker) = crate::adapters::cursor::MARKERS
-        .iter()
-        .find(|marker| marker.os == std::env::consts::OS && marker.root == Root::Home)
-    else {
-        return;
-    };
-    std::fs::create_dir_all(fixture.profile.home.join(marker.path)).unwrap();
-    assert_eq!(
-        cursor_readiness_settles(&host, "needs_attention").await,
-        json!({"state":"needs_attention","reasons":[{"code":"cursor.bridge_not_running","message":BRIDGE_MESSAGE}]})
-    );
-}
+const NEEDS_ATTENTION_MESSAGE: &str = "needs attention";
+const UNSUPPORTED_MESSAGE: &str = "unsupported";
 
 #[test]
 fn readiness_prioritizes_unsupported_then_attention_then_ready_and_notes_are_no_reason() {
@@ -502,17 +350,13 @@ fn readiness_prioritizes_unsupported_then_attention_then_ready_and_notes_are_no_
         code,
         message: message.to_owned(),
     };
-    let note = warning(Level::Note, "cursor.routes", "routes");
-    let bridge = warning(
+    let note = warning(Level::Note, "agent.routes", "routes");
+    let attention = warning(
         Level::NeedsAttention,
-        "cursor.bridge_not_running",
-        BRIDGE_MESSAGE,
+        "agent.needs_attention",
+        NEEDS_ATTENTION_MESSAGE,
     );
-    let unsupported = warning(
-        Level::Unsupported,
-        "cursor.unsupported",
-        UNSUPPORTED_MESSAGE,
-    );
+    let unsupported = warning(Level::Unsupported, "agent.unsupported", UNSUPPORTED_MESSAGE);
     for (warnings, expected) in [
         (vec![], None),
         (
@@ -520,36 +364,20 @@ fn readiness_prioritizes_unsupported_then_attention_then_ready_and_notes_are_no_
             Some(json!({"state":"ready","reasons":[]})),
         ),
         (
-            vec![note.clone(), bridge.clone()],
+            vec![note.clone(), attention.clone()],
             Some(
-                json!({"state":"needs_attention","reasons":[{"code":"cursor.bridge_not_running","message":BRIDGE_MESSAGE}]}),
+                json!({"state":"needs_attention","reasons":[{"code":"agent.needs_attention","message":NEEDS_ATTENTION_MESSAGE}]}),
             ),
         ),
         (
-            vec![bridge, unsupported],
+            vec![attention, unsupported],
             Some(
-                json!({"state":"unsupported","reasons":[{"code":"cursor.bridge_not_running","message":BRIDGE_MESSAGE},{"code":"cursor.unsupported","message":UNSUPPORTED_MESSAGE}]}),
+                json!({"state":"unsupported","reasons":[{"code":"agent.needs_attention","message":NEEDS_ATTENTION_MESSAGE},{"code":"agent.unsupported","message":UNSUPPORTED_MESSAGE}]}),
             ),
         ),
     ] {
         assert_eq!(readiness(&warnings), expected);
     }
-}
-
-fn identity_signature(
-    id: &str,
-    version: Option<&str>,
-    evidence: &[Evidence<'_>],
-    binary: Option<&str>,
-) -> String {
-    let identity = format!(
-        "{{\"id\":{},\"version\":{},\"evidence\":{},\"binary\":{}}}",
-        serde_json::to_string(id).unwrap(),
-        serde_json::to_string(&version).unwrap(),
-        serde_json::to_string(evidence).unwrap(),
-        serde_json::to_string(&binary).unwrap(),
-    );
-    hex::encode(Sha256::digest(identity.as_bytes()))
 }
 
 #[test]
@@ -559,17 +387,6 @@ fn agent_refusals_labels_and_manual_text_use_the_shared_english_bundle() {
         "Codex has an unreadable or malformed Sidevoice registration; it was left unchanged."
     );
     assert_eq!(label("claude"), "Claude Code");
-    assert_eq!(
-        message("agents.manual.delete-entry", &json!({"under":"mcpServers"})),
-        "Delete the \"sidevoice\" entry under \"mcpServers\"."
-    );
-    assert_eq!(
-        message(
-            "agents.manual.delete-other-entry",
-            &json!({"under":"mcpServers"})
-        ),
-        "Delete the other \"sidevoice\" entry under \"mcpServers\"."
-    );
 }
 
 /// This program is registered by its canonical path in plain form (`dunce`: not Windows' `\\?\` form where a plain
@@ -622,150 +439,6 @@ fn ownership_is_exact_and_js_release_fixtures_stay_narrow() {
     assert!(!native.owns("/tmp/other/dist/sidevoice", &["mcp".into()]));
 }
 
-#[tokio::test]
-async fn cursor_actions_preserve_js_state_and_refuse_foreign_invalid_and_escaped_files() {
-    let _turn = agent_env().await;
-    let fixture = Fixture::new();
-    let host = HostAgents::with_selected(fixture.profile.clone(), fixture.selected());
-    let old = fixture.root.join("selected/releases/1.2.3/dist/sidevoice");
-    let current = fixture.root.join("selected/current/dist/sidevoice");
-    let config_path = fixture
-        .profile
-        .agent_home("CURSOR_CONFIG_DIR")
-        .join("mcp.json");
-    write_json(
-        &config_path,
-        &json!({
-            "editor":{"theme":"dark"},
-            "mcpServers":{
-                "other":{"command":"other","args":["keep"],"private":"untouched"},
-                "sidevoice":{"command":old,"args":["mcp"],"description":"preserve me"}
-            }
-        }),
-    );
-    let evidence = vec![Evidence { kind: "cli" }];
-    let cursor = fixture.cursor().to_string_lossy().into_owned();
-    let signature = identity_signature("cursor", None, &evidence, Some(&cursor));
-    write_json(
-        &fixture.profile.data.join("agents.json"),
-        &json!({
-            "version":1,
-            "scanned_at":"2026-10-03T00:00:00.000Z",
-            "login_path":"/usr/bin",
-            "binaries":{},
-            "seen":{"cursor":{
-                "present":true,"signature":signature,"generation":"same-generation",
-                "detected_at":"2026-10-02T00:00:00.000Z",
-                "agent":{"id":"cursor","label":"Cursor","version":null,
-                    "registration":"not-connected","connect":"auto","instructions":{},
-                    "evidence":evidence,"present":true,"dismissed":false,"actionable":false}
-            }},
-            "dismissed":{},
-            "custom_notes":{"must":"survive rewrites"}
-        }),
-    );
-
-    let listed = host
-        .handle("agents.list", json!({"rescan":true,"watch":"cursor"}))
-        .await;
-    // The entry names an older release of ours: told apart, still ours, and not a new agent to offer.
-    assert_eq!(row(&listed, "cursor")["registration"], "outdated");
-    assert_eq!(row(&listed, "cursor")["owned"], true);
-    assert_eq!(row(&listed, "cursor")["dismissed"], false);
-    assert_eq!(row(&listed, "cursor")["actionable"], false);
-    let mut store: Value =
-        serde_json::from_slice(&fs::read(fixture.profile.data.join("agents.json")).unwrap())
-            .unwrap();
-    store["dismissed"]["cursor"] = json!("same-generation");
-    write_json(&fixture.profile.data.join("agents.json"), &store);
-    let dismissed = host.handle("agents.dismiss", json!({"id":"cursor"})).await;
-    assert_eq!(row(&dismissed, "cursor")["dismissed"], true);
-    assert_eq!(row(&dismissed, "cursor")["actionable"], false);
-
-    let connected = host.handle("agents.connect", json!({"id":"cursor"})).await;
-    assert!(connected.get("error").is_none(), "{connected}");
-    assert_eq!(row(&connected, "cursor")["registration"], "connected");
-    assert_eq!(row(&connected, "cursor")["dismissed"], false);
-    let saved_config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
-    assert_eq!(
-        saved_config.pointer("/mcpServers/sidevoice/command"),
-        Some(&json!(current))
-    );
-    assert_eq!(
-        saved_config.pointer("/mcpServers/sidevoice/description"),
-        Some(&json!("preserve me"))
-    );
-    assert_eq!(
-        saved_config.pointer("/mcpServers/other/private"),
-        Some(&json!("untouched"))
-    );
-    assert_eq!(saved_config["editor"]["theme"], "dark");
-
-    let disconnected = host
-        .handle("agents.disconnect", json!({"id":"cursor"}))
-        .await;
-    assert!(disconnected.get("error").is_none(), "{disconnected}");
-    assert_eq!(
-        row(&disconnected, "cursor")["registration"],
-        "not-connected"
-    );
-    let saved_config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
-    assert!(saved_config.pointer("/mcpServers/sidevoice").is_none());
-    assert_eq!(
-        saved_config.pointer("/mcpServers/other/private"),
-        Some(&json!("untouched"))
-    );
-    let saved_store: Value =
-        serde_json::from_slice(&fs::read(fixture.profile.data.join("agents.json")).unwrap())
-            .unwrap();
-    assert_eq!(saved_store["custom_notes"]["must"], "survive rewrites");
-
-    let foreign = json!({"mcpServers":{
-        "sidevoice":{"command":"/tmp/unrelated","args":["mcp"],"token":"do not expose"},
-        "other":{"command":"keep","args":[]}
-    }});
-    write_json(&config_path, &foreign);
-    let foreign_before = fs::read(&config_path).unwrap();
-    let refusal = host
-        .handle("agents.connect", json!({"id":"cursor","path":"/tmp/evil"}))
-        .await;
-    assert_eq!(
-        refusal.pointer("/error/key"),
-        Some(&json!("agents.foreign"))
-    );
-    assert_eq!(fs::read(&config_path).unwrap(), foreign_before);
-    assert!(refusal.to_string().contains("agents.foreign"));
-    assert!(!refusal.to_string().contains("do not expose"));
-    assert!(!refusal.to_string().contains("/tmp/evil"));
-
-    private_write(&config_path, b"{bad JSON");
-    let invalid_before = fs::read(&config_path).unwrap();
-    let invalid = host.handle("agents.connect", json!({"id":"cursor"})).await;
-    assert_eq!(
-        invalid.pointer("/error/key"),
-        Some(&json!("agents.invalid"))
-    );
-    assert_eq!(fs::read(&config_path).unwrap(), invalid_before);
-
-    let escaped = fixture.root.parent().unwrap().join(format!(
-        "sidevoice-agent-escaped-{}-{}.json",
-        std::process::id(),
-        Uuid::new_v4()
-    ));
-    private_write(&escaped, br#"{"must":"stay"}"#);
-    fs::remove_file(&config_path).unwrap();
-    Files::symlink(&escaped, &config_path);
-    let escaped_before = fs::read(&escaped).unwrap();
-    let escaped_result = host.handle("agents.connect", json!({"id":"cursor"})).await;
-    assert_eq!(
-        escaped_result.pointer("/error/key"),
-        Some(&json!("agents.invalid"))
-    );
-    assert_eq!(fs::read(&escaped).unwrap(), escaped_before);
-    let _ = fs::remove_file(escaped);
-    host.shutdown().await;
-}
-
 fn listed_ids(answer: &Value) -> Vec<String> {
     answer["agents"]
         .as_array()
@@ -776,7 +449,7 @@ fn listed_ids(answer: &Value) -> Vec<String> {
 }
 
 /// Per agent: its home, even with a Sidevoice entry an uninstall left in it, is not the agent installed; its program
-/// is. A machine with only Cursor installed lists Cursor, and the way to connect any other agent by hand.
+/// is. A machine with only Codex installed lists Codex, and the way to connect any other agent by hand.
 #[tokio::test]
 async fn an_agent_is_listed_when_its_program_is_installed_not_for_its_home_alone() {
     let _turn = agent_env().await;
@@ -793,18 +466,10 @@ async fn an_agent_is_listed_when_its_program_is_installed_not_for_its_home_alone
         &fixture.profile.agent_home("CODEX_HOME").join("config.toml"),
         b"[mcp_servers.sidevoice]\ncommand = \"sidevoice\"\nargs = [\"mcp\"]\n",
     );
-    write_json(
-        &fixture
-            .profile
-            .agent_home("CURSOR_CONFIG_DIR")
-            .join("mcp.json"),
-        &json!({"mcpServers":{"sidevoice":{"command":"sidevoice","args":["mcp"]}}}),
-    );
     let host = HostAgents::with_selected(fixture.profile.clone(), fixture.selected());
     let claude = fake_claude(&fixture);
     let codex = fake_codex(&fixture);
-    let cursor = fixture.cursor();
-    for (id, program) in [("claude", &claude), ("codex", &codex), ("cursor", &cursor)] {
+    for (id, program) in [("claude", &claude), ("codex", &codex)] {
         let variable = override_name(id);
         // Its home and a leftover entry, no program: not installed.
         let away = fixture.root.join(format!("{id}-uninstalled"));
@@ -832,17 +497,17 @@ async fn an_agent_is_listed_when_its_program_is_installed_not_for_its_home_alone
         std::env::remove_var(&variable);
     }
 
-    // Only Cursor installed (Claude Code and Codex uninstalled, their homes left): Cursor, and Other (`custom`) to
+    // Only Codex installed (Claude Code uninstalled, its home left): Codex, and Other (`custom`) to
     // connect any agent by hand.
     fs::remove_file(&claude).unwrap();
-    fs::remove_file(&codex).unwrap();
-    std::env::set_var(override_name("cursor"), &cursor);
+    std::env::set_var(override_name("codex"), &codex);
     let listed = host.handle("agents.list", json!({"rescan":true})).await;
-    for id in ["claude", "codex"] {
-        assert!(!listed_ids(&listed).contains(&id.to_owned()), "{listed}");
-    }
     assert!(
-        listed_ids(&listed).contains(&"cursor".to_owned()),
+        !listed_ids(&listed).contains(&"claude".to_owned()),
+        "{listed}"
+    );
+    assert!(
+        listed_ids(&listed).contains(&"codex".to_owned()),
         "{listed}"
     );
     assert!(listed["custom"]["command"].is_string(), "{listed}");
@@ -854,75 +519,50 @@ async fn an_agent_is_listed_when_its_program_is_installed_not_for_its_home_alone
 async fn uninstalled_and_reinstalled_agent_gets_a_new_generation() {
     let _turn = agent_env().await;
     let fixture = Fixture::new();
+    let codex = fake_codex(&fixture);
+    let _codex_bin = EnvGuard::set("SIDEVOICE_CODEX_BIN", codex.as_os_str());
     let host = HostAgents::with_selected(fixture.profile.clone(), fixture.selected());
     private_write(
         &fixture.profile.data.join("agents.json"),
         br#"{"version":1,"scanned_at":"old","login_path":"/usr/bin","binaries":{},"seen":{},"dismissed":{}}"#,
     );
     let first = host
-        .handle("agents.list", json!({"watch":"cursor","rescan":true}))
+        .handle("agents.list", json!({"watch":"codex","rescan":true}))
         .await;
-    assert_eq!(row(&first, "cursor")["present"], true);
+    assert_eq!(row(&first, "codex")["present"], true);
     let state: Value =
         serde_json::from_slice(&fs::read(fixture.profile.data.join("agents.json")).unwrap())
             .unwrap();
-    let first_generation = state["seen"]["cursor"]["generation"]
+    let first_generation = state["seen"]["codex"]["generation"]
         .as_str()
         .unwrap()
         .to_owned();
     // Uninstalled: its program gone, its home left behind.
-    let program = fs::read(fixture.cursor()).unwrap();
-    fs::remove_file(fixture.cursor()).unwrap();
+    let program = fs::read(&codex).unwrap();
+    fs::remove_file(&codex).unwrap();
     let absent = host
-        .handle("agents.list", json!({"watch":"cursor","rescan":true}))
+        .handle("agents.list", json!({"watch":"codex","rescan":true}))
         .await;
     assert!(absent["agents"]
         .as_array()
         .unwrap()
         .iter()
-        .all(|agent| agent["id"] != "cursor"));
+        .all(|agent| agent["id"] != "codex"));
     let state: Value =
         serde_json::from_slice(&fs::read(fixture.profile.data.join("agents.json")).unwrap())
             .unwrap();
-    assert_eq!(state["seen"]["cursor"]["present"], false);
-    private_write(&fixture.cursor(), &program);
-    Files::make_executable(&fixture.cursor());
+    assert_eq!(state["seen"]["codex"]["present"], false);
+    private_write(&codex, &program);
+    Files::make_executable(&codex);
     let returned = host
-        .handle("agents.list", json!({"watch":"cursor","rescan":true}))
+        .handle("agents.list", json!({"watch":"codex","rescan":true}))
         .await;
-    assert_eq!(row(&returned, "cursor")["present"], true);
+    assert_eq!(row(&returned, "codex")["present"], true);
     let state: Value =
         serde_json::from_slice(&fs::read(fixture.profile.data.join("agents.json")).unwrap())
             .unwrap();
-    assert_ne!(state["seen"]["cursor"]["generation"], first_generation);
+    assert_ne!(state["seen"]["codex"]["generation"], first_generation);
     host.shutdown().await;
-}
-
-#[tokio::test]
-async fn replacing_cursor_profile_with_symlink_refuses_connect_without_touching_target() {
-    let _turn = agent_env().await;
-    let fixture = Fixture::new();
-    let host = HostAgents::with_selected(fixture.profile.clone(), fixture.selected());
-    let external = fixture.root.parent().unwrap().join(format!(
-        "sidevoice-agent-real-cursor-{}-{}",
-        std::process::id(),
-        Uuid::new_v4()
-    ));
-    private_mkdir(&external);
-    let config = external.join("mcp.json");
-    private_write(
-        &config,
-        br#"{"mcpServers":{"other":{"command":"keep-me"}}}"#,
-    );
-    let before = fs::read(&config).unwrap();
-    fs::remove_dir_all(fixture.profile.agent_home("CURSOR_CONFIG_DIR")).unwrap();
-    Files::symlink(&external, fixture.profile.agent_home("CURSOR_CONFIG_DIR"));
-
-    let answer = host.handle("agents.connect", json!({"id":"cursor"})).await;
-    assert_eq!(answer.pointer("/error/key"), Some(&json!("agents.invalid")));
-    assert_eq!(fs::read(&config).unwrap(), before);
-    host.shutdown().await;
-    let _ = fs::remove_dir_all(external);
 }
 
 #[tokio::test]
@@ -1107,14 +747,6 @@ async fn unparsable_settings_are_listed_invalid_with_their_file_and_left_alone()
             "codex",
             fixture.profile.agent_home("CODEX_HOME").join("config.toml"),
             &b"[mcp_servers.sidevoice\ncommand = "[..],
-        ),
-        (
-            "cursor",
-            fixture
-                .profile
-                .agent_home("CURSOR_CONFIG_DIR")
-                .join("mcp.json"),
-            &b"{\"mcpServers\": {\"sidevoice\": "[..],
         ),
     ];
     for (_, file, bytes) in &files {
@@ -1554,32 +1186,25 @@ async fn the_installed_command_is_registered_and_owns_every_release_of_it() {
     assert!(!installed.owns(&elsewhere.to_string_lossy(), &mcp));
 
     // The installer registers while a person's stop holds (uninstall writes one first); the CLI does not.
+    let codex = fake_codex(&fixture);
+    let _codex_bin = EnvGuard::set("SIDEVOICE_CODEX_BIN", codex.as_os_str());
     write_json(&profile.data.join("node-stopped.json"), &json!({}));
     let stopped = HostAgents::new(profile.clone()).unwrap();
     let refused = stopped
-        .handle("agents.connect", json!({"id":"cursor"}))
+        .handle("agents.connect", json!({"id":"codex"}))
         .await;
     assert!(refused.get("error").is_some(), "{refused}");
     let installer = HostAgents::for_installer(profile.clone()).unwrap();
     let connected = installer
-        .handle("agents.connect", json!({"id":"cursor"}))
+        .handle("agents.connect", json!({"id":"codex"}))
         .await;
     assert!(connected.get("error").is_none(), "{connected}");
-    let config: Value = serde_json::from_slice(
-        &fs::read(profile.agent_home("CURSOR_CONFIG_DIR").join("mcp.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(config["mcpServers"]["sidevoice"]["command"], json!(stable));
-    assert_eq!(config["mcpServers"]["sidevoice"]["args"], json!(["mcp"]));
+    assert_eq!(row(&connected, "codex")["registration"], "connected");
     let removed = installer
-        .handle("agents.disconnect", json!({"id":"cursor"}))
+        .handle("agents.disconnect", json!({"id":"codex"}))
         .await;
     assert!(removed.get("error").is_none(), "{removed}");
-    let config: Value = serde_json::from_slice(
-        &fs::read(profile.agent_home("CURSOR_CONFIG_DIR").join("mcp.json")).unwrap(),
-    )
-    .unwrap();
-    assert!(config["mcpServers"].get("sidevoice").is_none(), "{config}");
+    assert_eq!(row(&removed, "codex")["registration"], "not-connected");
 }
 
 // Delivery runs the Codex the scan found, with the login shell's PATH, not whatever `codex` the daemon's own PATH (a
@@ -2080,18 +1705,10 @@ async fn each_agent_says_what_the_connector_does_itself_and_how_to_do_it_by_hand
             .chain(selected.args.iter().cloned())
     };
 
-    // Not found: Claude Code and Codex are not listed (an_agent_is_listed_when_installed_not_for_its_home_alone);
-    // Cursor's file is edited all the same.
-    let listed = host.handle("agents.list", json!({"rescan":true})).await;
-    assert_eq!(
-        row(&listed, "cursor")["can"],
-        json!({"connect":true,"update":true,"disconnect":true})
-    );
-
     let _claude = EnvGuard::set("SIDEVOICE_CLAUDE_BIN", claude.as_os_str());
     let _codex = EnvGuard::set("SIDEVOICE_CODEX_BIN", codex.as_os_str());
     let listed = host.handle("agents.list", json!({"rescan":true})).await;
-    for id in ["claude", "codex", "cursor"] {
+    for id in ["claude", "codex"] {
         let agent = row(&listed, id);
         assert_eq!(agent["connect"], "auto", "{agent}");
         assert_eq!(
@@ -2159,22 +1776,6 @@ async fn each_agent_says_what_the_connector_does_itself_and_how_to_do_it_by_hand
         json!({"connect":[add],"update":[remove,add],"disconnect":[remove],"replace":[remove,add]})
     );
 
-    let file = fixture
-        .profile
-        .agent_home("CURSOR_CONFIG_DIR")
-        .join("mcp.json");
-    let file = file.to_string_lossy();
-    let snippet = mcp_servers_json(&selected.command, &selected.args, host.mcp_env()).unwrap();
-    let add = json!({"snippet":snippet,"file":file});
-    assert_eq!(
-        row(&listed, "cursor")["manual"],
-        json!({
-            "connect":[add],
-            "update":[{"snippet":"Delete the \"sidevoice\" entry under \"mcpServers\".","file":file},add],
-            "disconnect":[{"snippet":"Delete the \"sidevoice\" entry under \"mcpServers\".","file":file}],
-            "replace":[{"snippet":"Delete the other \"sidevoice\" entry under \"mcpServers\".","file":file},add],
-        })
-    );
     host.shutdown().await;
 }
 
@@ -2709,7 +2310,6 @@ fn overtaken_scans(fixture: &Fixture, times: u64) -> PathBuf {
 async fn a_scan_overtaken_by_another_scans_again_and_answers_what_it_found() {
     let _turn = agent_env().await;
     let fixture = Fixture::new();
-    let _no_cursor_override = EnvGuard::set("SIDEVOICE_CURSOR_BIN", std::ffi::OsStr::new(""));
     let shell = overtaken_scans(&fixture, 1);
     let _shell = EnvGuard::set("SHELL", shell.as_os_str());
     let host = HostAgents::for_installer(fixture.profile.clone()).unwrap();
@@ -2735,7 +2335,6 @@ async fn a_scan_overtaken_by_another_scans_again_and_answers_what_it_found() {
 async fn a_scan_overtaken_on_every_attempt_says_it_failed() {
     let _turn = agent_env().await;
     let fixture = Fixture::new();
-    let _no_cursor_override = EnvGuard::set("SIDEVOICE_CURSOR_BIN", std::ffi::OsStr::new(""));
     let shell = overtaken_scans(&fixture, SCAN_ATTEMPTS as u64);
     let _shell = EnvGuard::set("SHELL", shell.as_os_str());
     let host = HostAgents::for_installer(fixture.profile.clone()).unwrap();
@@ -2764,7 +2363,6 @@ async fn a_scan_overtaken_on_every_attempt_says_it_failed() {
 async fn a_scan_from_the_service_environment_does_not_drop_what_the_persons_found() {
     let _turn = agent_env().await;
     let fixture = Fixture::new();
-    let _no_cursor_override = EnvGuard::set("SIDEVOICE_CURSOR_BIN", std::ffi::OsStr::new(""));
     let shell = overtaken_scans(&fixture, 0);
     let host = HostAgents::for_installer(fixture.profile.clone()).unwrap();
     {

@@ -5,7 +5,7 @@
 mod harness;
 mod registration;
 
-pub(crate) use harness::served_by_window;
+pub(crate) use harness::is_agents_window;
 pub use harness::Sessions;
 
 use crate::platform::foreign::{Foreign, Foreigners};

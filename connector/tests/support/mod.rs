@@ -200,8 +200,6 @@ impl Profile {
             "claude",
             "codex",
             "grok",
-            "cursor/config",
-            "cursor/data",
             "xdg/config",
             "home/.local/share",
             data_core.as_str(),
@@ -250,8 +248,6 @@ impl Profile {
             ("CLAUDE_CONFIG_DIR".into(), path("claude")),
             ("CODEX_HOME".into(), path("codex")),
             ("GROK_HOME".into(), path("grok")),
-            ("CURSOR_CONFIG_DIR".into(), path("cursor/config")),
-            ("CURSOR_DATA_DIR".into(), path("cursor/data")),
             ("XDG_CONFIG_HOME".into(), path("xdg/config")),
             // No STUN lookup and no browser keepalive (the test's presentation socket does not answer one) in any core.
             ("SIDEVOICE_STUN_URLS".into(), String::new()),

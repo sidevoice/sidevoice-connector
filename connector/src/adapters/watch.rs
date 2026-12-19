@@ -35,24 +35,10 @@ impl<S> Watch<S> {
         }
     }
 
-    #[cfg(test)]
-    pub fn default_for_test() -> Self
-    where
-        S: Default,
-    {
-        Self::new(S::default())
-    }
-
     /// Whether following should end: nobody asked about the conversation for a while. Told by the time itself, so the
     /// last conversation of a harness, which no later ask sweeps, ends too.
     pub fn stopped(&self) -> bool {
         self.asked.lock().unwrap().elapsed() >= UNASKED
-    }
-
-    /// Ends following now, as if nobody had asked for a while.
-    #[cfg(test)]
-    pub fn stop(&self) {
-        *self.asked.lock().unwrap() = Instant::now() - UNASKED;
     }
 
     pub fn set_working(&self, working: bool) {
@@ -64,12 +50,6 @@ impl<S> Watch<S> {
         if Model::from_engine(&engine).is_some() {
             *self.engine.lock().unwrap() = Some(engine);
         }
-    }
-
-    /// The engine last set.
-    #[cfg(test)]
-    pub fn engine(&self) -> Option<Value> {
-        self.engine.lock().unwrap().clone()
     }
 
     pub fn set_inbound(&self, inbound: Inbound) {

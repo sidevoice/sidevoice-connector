@@ -2,7 +2,6 @@
 pub mod bench;
 pub mod claude;
 pub mod codex;
-pub mod cursor;
 pub mod grok;
 mod harness;
 pub mod health;
@@ -76,8 +75,7 @@ pub(crate) fn prepare_pull_page(result: &mut Value, after: u64) -> Result<()> {
 }
 
 /// The agents whose conversations Sidevoice joins.
-pub const SUPPORTED: &str =
-    "Claude Code, Codex (the CLI and the desktop app), Grok Build and Cursor";
+pub const SUPPORTED: &str = "Claude Code, Codex (the CLI and the desktop app) and Grok Build";
 
 /// Why a call could not be tied to a conversation, naming the agent that made it (from its MCP client info), and
 /// which agents Sidevoice joins.
@@ -95,8 +93,6 @@ pub fn unidentified(client: Option<&Value>) -> String {
         Some("Claude Code")
     } else if name.contains("codex") {
         Some("Codex")
-    } else if client.is_some_and(cursor::is_cursor_client) {
-        Some("Cursor")
     } else {
         None
     };
@@ -459,7 +455,6 @@ mod tests {
             "{codex}"
         );
         assert!(said(json!({"name": "claude-code"})).contains("Claude Code did not say"));
-        assert!(said(json!({"name": "cursor-vscode"})).contains("Cursor did not say"));
         let other = said(json!({"name": "zed"}));
         assert!(
             other.contains("zed is not an agent Sidevoice joins"),
@@ -467,7 +462,7 @@ mod tests {
         );
         assert!(unidentified(None).contains("the agent did not say who it is"));
         for text in [codex, other] {
-            assert!(text.ends_with("Sidevoice joins conversations of Claude Code, Codex (the CLI and the desktop app), Grok Build and Cursor."), "{text}");
+            assert!(text.ends_with("Sidevoice joins conversations of Claude Code, Codex (the CLI and the desktop app) and Grok Build."), "{text}");
             assert!(!text.contains("SIDEVOICE_"), "{text}");
         }
     }

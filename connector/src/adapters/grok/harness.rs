@@ -69,9 +69,39 @@ fn window(home: &Path, daemon: u32) -> Option<String> {
 }
 
 /// Whether this process is the MCP server of one CLI window, which serves one conversation.
-pub(crate) fn served_by_window(profile: &Profile) -> bool {
+fn served_by_window(profile: &Profile) -> bool {
     let home = profile.agent_home(HOME.var);
     daemon(home).is_some_and(|(daemon, _)| window(home, daemon).is_some())
+}
+
+/// Whether the MCP client is the one of Grok's Agents Window, which serves several chats through one server: Grok's
+/// client calls itself "Cursor" and declares MCP Apps support (the `io.modelcontextprotocol/ui` extension, HTML
+/// views), and its CLI window, which serves one conversation (`served_by_window`), is told apart by its daemon.
+pub(crate) fn is_agents_window(client: &Value, capabilities: &Value, profile: &Profile) -> bool {
+    let named = client
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| {
+            let name = name.to_ascii_lowercase();
+            name.strip_prefix("cursor").is_some_and(|rest| {
+                rest.is_empty()
+                    || !rest.as_bytes()[0].is_ascii_alphanumeric() && rest.as_bytes()[0] != b'_'
+            })
+        });
+    let apps = capabilities
+        .pointer("/extensions/io.modelcontextprotocol~1ui")
+        .is_some_and(|ui| {
+            ui.get("mimeTypes")
+                .and_then(Value::as_array)
+                .is_none_or(|types| {
+                    types.iter().any(|value| {
+                        value
+                            .as_str()
+                            .is_some_and(|name| name.to_ascii_lowercase().starts_with("text/html"))
+                    })
+                })
+        });
+    named && apps && !served_by_window(profile)
 }
 
 /// Runs `future` to its end on a runtime of its own: identify is not async. Blocks its caller up to the call's timeout.

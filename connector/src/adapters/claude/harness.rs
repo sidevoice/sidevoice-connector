@@ -155,7 +155,7 @@ fn turn_signal(item: &Value) -> Option<bool> {
             _ => Some(true),
         },
         "user" => {
-            let interrupted = transcript::user_text(item, true)
+            let interrupted = transcript::user_text(item)
                 .is_some_and(|text| text.starts_with("[Request interrupted by user"));
             Some(!interrupted)
         }
@@ -196,7 +196,7 @@ impl TranscriptReader for Reader {
                 observed.push(Observed::Engine(engine));
             }
         }
-        if let Some(text) = transcript::user_text(item, true) {
+        if let Some(text) = transcript::user_text(item) {
             observed.extend(
                 transcript::voice_headers(&text)
                     .into_iter()

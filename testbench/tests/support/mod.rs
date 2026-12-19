@@ -110,8 +110,6 @@ impl Profile {
             "home",
             "claude",
             "codex",
-            "cursor/config",
-            "cursor/data",
             "xdg/config",
             "home/.local/share",
             data_core.as_str(),
@@ -140,8 +138,6 @@ impl Profile {
             ("HOME".into(), path("home")),
             ("CLAUDE_CONFIG_DIR".into(), path("claude")),
             ("CODEX_HOME".into(), path("codex")),
-            ("CURSOR_CONFIG_DIR".into(), path("cursor/config")),
-            ("CURSOR_DATA_DIR".into(), path("cursor/data")),
             ("XDG_CONFIG_HOME".into(), path("xdg/config")),
             (
                 "SIDEVOICE_DATA_DIR".into(),

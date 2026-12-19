@@ -144,7 +144,7 @@ pub(crate) fn launcher_manifest(version: &str) -> Result<Value> {
     let mut manifest = common_fields(
         LAUNCHER,
         version,
-        "Give your coding agent a voice: Sidevoice turns your Claude Code, Codex or Cursor conversation into a voice \
+        "Give your coding agent a voice: Sidevoice turns your Claude Code, Codex or Grok Build conversation into a voice \
          call. Run `npx sidevoice install` on the machine where your agents run.",
     );
     let mut dependencies = serde_json::Map::new();
@@ -159,7 +159,7 @@ pub(crate) fn launcher_manifest(version: &str) -> Result<Value> {
         "coding-agent",
         "claude-code",
         "codex",
-        "cursor",
+        "grok",
         "cli"
     ]);
     manifest["bin"] = json!({LAUNCHER: LAUNCHER_BIN});
@@ -197,7 +197,7 @@ fn launcher_readme(version: &str) -> Result<String> {
         .collect();
     Ok(format!(
         "# sidevoice\n\nGive your coding agent a voice. Sidevoice turns the conversation you already have with your \
-         agent (Claude Code, Codex, Cursor) into a voice call: it keeps its context and keeps writing as usual, \
+         agent (Claude Code, Codex, Grok Build) into a voice call: it keeps its context and keeps writing as usual, \
          speaks its replies, and you answer by voice.\n\n## Install\n\nOn the machine where your agents run:\n\n\
          ```sh\nnpx sidevoice install\n```\n\nThen pair the Sidevoice app with `npx sidevoice pair-device`. A release \
          candidate, when there is one: `npx sidevoice@next install`.\n\n## Requirements\n\nOne of these platforms:\n\n{}\n\nand Node.js 18 or newer, \

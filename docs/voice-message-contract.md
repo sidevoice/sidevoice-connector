@@ -4,7 +4,7 @@
 
 ## Connector responsibilities
 
-The initial contract targets push delivery for Codex, Claude Code, and the operator's Cursor bridge. Pull delivery is deferred; when designed, it must preserve the same logical events and stable IDs. Host liveness and wake integration are separate questions.
+The initial contract targets push delivery for Codex and Claude Code. Pull delivery is deferred; when designed, it must preserve the same logical events and stable IDs. Host liveness and wake integration are separate questions.
 
 For inbound events, render one canonical JSON header followed by a blank line and only the person's exact words for a voice event. A note event is JSON only and contains no fabricated user text. Keep the general reply, retry, recovery, and causal-assent guidance centralized in MCP server instructions and tool descriptions rather than repeating generic prose in every delivered event. Preserve the event's identity, provenance, context, playback-at-turn-start evidence, hearing changes, and any correlated terminal `playback_outcomes`; unknown evidence remains unknown.
 

@@ -1,6 +1,6 @@
 # Sidevoice connector
 
-One binary, `sidevoice-connector`, that links this machine's agent conversations (Claude Code, Codex, Cursor) to the
+One binary, `sidevoice-connector`, that links this machine's agent conversations (Claude Code, Codex, Grok Build) to the
 Sidevoice core: it installs itself and the core it carries (`install`, below), serves MCP to each conversation and
 runs the machine's connector daemon, which holds the link to the core. On npm it is `sidevoice`, whose launcher runs
 this binary from the platform package (RELEASING.md); the command is then `sidevoice`.
@@ -9,9 +9,8 @@ Each agent is one harness (`adapters/harness.rs`, one folder per agent below `ad
 (`adapters/registration.rs`: connect, disconnect, the steps by hand, and the agent's state on this machine: installed,
 registered, warnings), and its conversations: it identifies the conversation a call comes from, sends it a message,
 says how it is (working or idle, its model, whether messages get in and why not) and which messages it has received. The daemon asks every joined conversation's harness every half second and reports
-`input.working` when it changes. Claude Code uses its session status, Codex uses rollout turn events, and Cursor uses
-the joined chat's transcript. For an editor chat,
-Cursor's Desktop Bridge must first identify that chat; delivery identifying it wakes transcript monitoring at once.
+`input.working` when it changes. Claude Code uses its session status, Codex uses rollout turn events, and Grok Build uses
+its daemon's session status.
 The core exposes this as a boolean fact, and the web waits three seconds before showing Working.
 
 ## Commands
@@ -23,7 +22,7 @@ The core exposes this as a boolean fact, and the web waits three seconds before 
 | `mcp` | MCP over stdio for one conversation; it reaches the daemon over `connector.sock`. |
 | `connector [--service]` | The daemon: one per data directory. `--service` (or `SIDEVOICE_SERVICE=launchd\|systemd`) when a service manager runs it. |
 | `agents [--json]` | The agents on this computer and whether they use Sidevoice. |
-| `agents connect\|disconnect\|dismiss\|check <claude\|codex\|cursor> [--json]` | Registers Sidevoice with an agent, removes its registration, dismisses the new-agent notice, or checks that its registration works (below). Only an entry Sidevoice wrote is ever changed. |
+| `agents connect\|disconnect\|dismiss\|check <claude\|codex\|grok> [--json]` | Registers Sidevoice with an agent, removes its registration, dismisses the new-agent notice, or checks that its registration works (below). Only an entry Sidevoice wrote is ever changed. |
 | `service <install\|start\|stop\|restart\|status\|uninstall> [--json]` | The login service: two jobs under launchd, the systemd user manager or Task Scheduler; with no manager, Sidevoice on demand (below; on Windows the core runs only as its task). |
 | `service login <on\|off\|status> [--json]` | Whether the login service starts at the next login, and only that: turning it off stops nothing, turning it on starts nothing (below). |
 | `crash-reports <on\|off\|status> [--json]` | Whether this machine sends crash reports: the **core's** one setting, asked and changed through the core (so the core must be running; otherwise `crash-reports.core-unavailable`). `off` also deletes this connector's pending crash records and its random id (and fails if they cannot be deleted). Prints `on` or `off`; `--json`: `{ok, send}`. See "Crash reports" below. |
@@ -82,8 +81,8 @@ Every place comes from the environment, so a disposable profile is just a set of
   Hosts; include the address the other device enters. Allowed Origins may still grant their own Host names. A hosted
   HTTPS page or public port forward needs a trusted HTTPS/WSS endpoint, not public plain HTTP. Configure these
   variables when installing or updating the service;
-- the agents' homes: `$CLAUDE_CONFIG_DIR` (`~/.claude`), `$CODEX_HOME` (`~/.codex`), `$CURSOR_CONFIG_DIR`
-  (`~/.cursor`), `$CURSOR_DATA_DIR`. Each is checked to be the person's and writable by nobody else before it is
+- the agents' homes: `$CLAUDE_CONFIG_DIR` (`~/.claude`), `$CODEX_HOME` (`~/.codex`), `$GROK_HOME`
+  (`~/.grok`). Each is checked to be the person's and writable by nobody else before it is
   read or written. `CLAUDE_CONFIG_DIR` reaches Claude Code (its CLI, the service jobs) only when the person's
   environment sets it: Claude Code keeps its user configuration, MCP servers included, in `~/.claude.json` without
   it and in `$CLAUDE_CONFIG_DIR/.claude.json` with it, so naming the default would make it read another file.
@@ -104,12 +103,7 @@ Each conversation also reports its engine, `{"model","effort","thinking"}`, on j
 whenever it changes; the app shows it as the participant's `engine`. A value nobody recorded is `null`, never
 guessed, and nothing is reported without a model. Claude Code: the model and effort of each assistant entry in the
 transcript, with the launch flags (`--effort`, `--thinking`) for what the entry lacks. Codex: `model` and `effort`
-of the rollout's `turn_context`. Cursor CLI: the chat's `lastUsedModel` in its own `store.db`, including an explicit
-`[effort=...]` model parameter when present. Cursor editor: the identified chat's `composerData:<chat-id>` model
-configuration in the Desktop Bridge user-data database. Its `effort` is the chat's `effort` or `effort` model
-parameter, then a model-specific default recorded with that configuration. A global Cursor picker is never used
-for another chat; if the chat records no effort or model-specific default, `effort` stays null. `thinking` stays
-null. These are raw model and effort IDs for the app to render, not English display text.
+of the rollout's `turn_context`. These are raw model and effort IDs for the app to render, not English display text.
 
 ## The core inside
 
@@ -171,7 +165,7 @@ lists the agents found (a rescan) and its answer's `agents` has one entry per ag
 `command`, `npx sidevoice agents connect <id>`), `manual` when that needs a step by hand (the message gives it), or
 `failed`, `foreign`, `invalid`, `unknown`. The one entry `install` writes is one Sidevoice wrote that is not current
 (`outdated`: disabled, naming another release, or without the installation's environment): it is written again with
-the installation's command (Claude Code through `claude mcp add`, Codex through its CLI, Cursor in its `mcp.json`,
+the installation's command (Claude Code through `claude mcp add`, Codex through its CLI, Grok Build through `grok mcp add`,
 only the `sidevoice` entry). That is not a new consent: the person connected that agent already, and the entry would
 stop working once the release it names is pruned. Each registration carries the installation's `SIDEVOICE_DATA_DIR`
 (`R` is derived from it), so an agent opened from any shell reaches this installation. An agent whose MCP settings cannot
@@ -193,10 +187,9 @@ no agents if capture fails. A configuration directory alone is never installatio
 | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | `~/.local/bin/claude` (native installer) | `%USERPROFILE%\.local\bin\claude.exe` (native installer) | `~/.local/bin/claude` (native installer) |
 | Codex | `codex` | none; npm/Homebrew prefixes vary | none; installation prefixes vary | none; installation prefixes vary |
-| Cursor | `cursor-agent`, `cursor` | `/Applications/Cursor.app`, `~/Applications/Cursor.app` | `%LOCALAPPDATA%\Programs\cursor`, `%ProgramFiles%\cursor` | `/usr/share/cursor` (package install), `~/.local/share/cursor` (per-user extracted install) |
 
 `~` uses the process home; Windows environment roots are read from `LOCALAPPDATA` and `ProgramFiles`. Fixed markers
-are intentionally narrow. A Cursor app installed elsewhere without a `cursor` or `cursor-agent` command on the
+are intentionally narrow. An app installed elsewhere without its command on the
 captured PATH is not detected; the person can use Other to connect by hand. Public `evidence` reports only matched
 marker kinds (`cli`, `install_file`, `app_bundle`, `install_dir`), never the resolved paths or home directory.
 Install-marker checks never run candidate commands. Scans do not probe `--version`, so an agent's `version` is `null`.
@@ -226,7 +219,7 @@ left, keep the last one found (in `agents.json`).
 Every row in `agents.list` / `agents --json` may carry an optional `readiness` object:
 
 ```json
-{"readiness":{"state":"needs_attention","reasons":[{"code":"cursor.bridge_not_running","message":"Voice in the Cursor editor needs Cursor's Desktop Bridge: in Cursor, open Settings › Beta, enable “Allow CLI to access desktop agents”, then restart Cursor."}]}}
+{"readiness":{"state":"needs_attention","reasons":[{"code":"claude.inbound-held","message":"..."}]}}
 ```
 
 `state` is `ready`, `needs_attention`, or `unsupported`. `reasons` is an ordered array of
@@ -239,52 +232,7 @@ reason), needs attention, or unsupported; an agent with no warning omits it, whi
 All reasons are retained in order. A ready object has `reasons: []`. The row's `warnings` lists every warning,
 notes included, as `{"code","message"}`: what the installer prints for an agent that uses Sidevoice. Claude Code warns
 (`claude.inbound-held`, needs attention) when this machine's sessions bypass permission prompts with nothing letting
-messages from other processes in; Cursor notes how voice reaches its chats (`cursor.routes`).
-For `cursor.unsupported`, the fallback is “Cursor editor voice is not supported on this computer.”
-
-Cursor currently has one check: a usable Desktop Bridge descriptor with a live process and socket
-is ready even when the selected CLI is `cursor-agent`, on every OS (a Unix socket, or a named pipe on Windows). A detected
-Cursor editor (the install markers of the agent) with a missing, empty, stale, or unusable bridge needs
-attention with `cursor.bridge_not_running`; no editor and no live bridge is unsupported with
-`cursor.unsupported`. A first scan reports provisional needs attention
-until its background refresh finishes. Refreshed status uses a snapshot up to two seconds old;
-filesystem discovery runs off the request worker. Readiness is machine-wide and says nothing about a particular chat.
-Per-chat `voice_status.inbound` says whether that chat is known yet (until it is, its `limit` is `chat_not_found`, or
-`bridge_not_connected` when the bridge is not running).
-The setting is in Cursor Settings → Beta → “Allow CLI to access desktop agents”. `agents.list`
-with `rescan` or `watch`, and `agents check cursor`, refresh readiness; a cached list returns the
-last result.
-
-Cursor's chat lookup and model metadata use a bundled SQLite library through bounded, read-only
-queries on blocking workers. No system `sqlite3` command is required. Read-only mode preserves
-visibility of Cursor's live WAL; immutable mode is avoided because it can miss a newly recorded
-join. The connector does not issue writes to Cursor's databases. A query has a two-second deadline,
-interrupts on timeout, and caps returned data at 64 KiB. SQLite errors in diagnostics are fixed
-codes and contain no query values, chat text, or local paths.
-
-For a Cursor editor chat, a receipt of `delivered` means Cursor's Desktop Bridge answered `submitted` or
-`queued`; it does not prove the editor displayed or read the message. A later transcript observation supplies the
-`read` receipt. When investigating a missing message, `connector.log` records `cursor bridge` events with fixed
-`stage` and `result` fields: `lookup` distinguishes no bridge instance, missing database, SQLite failure, no marker,
-ambiguous chats, and a found chat; `send` records the bridge instance ordinal, HTTP status, and whether it queued,
-submitted, refused, or left the reply uncertain. Instance ordinals follow descriptor creation order (newest first)
-for that scan. `conversation` and `marker` are `h:` and the first 12 hex characters of SHA-256 of the chat or marker ID (the same hash every
-connector line uses); `instance` is the ordinal and `http_status` the bridge's answer. The log contains no bridge
-token, message text, the bridge's own error words, socket path, database path, or home path. An unconfirmed send also logs
-`reply_body`, capped at 512 bytes: arbitrary string values and unknown keys are redacted, while known
-status codes, booleans and the JSON shape remain visible. Cursor owns this Desktop Bridge; the connector
-checks descriptor `protocolVersion: 1`, not the Cursor application or extension build version. A request whose
-write may have reached the bridge remains `unknown` and is not retried blindly.
-
-Cursor editor chats cannot be steered. Claude Code takes a voice message into the running turn and Codex can steer
-one, but the Desktop Bridge's `sendMessage` has no documented way to add input to a turn in progress. The connector
-sends every message with `force:false`, leaving Cursor to decide: for an idle chat the bridge answers `submitted` (a
-turn starts), for a busy one `queued`, which the connector reports as delivered like `submitted`; the message is
-then held by Cursor and runs after the current turn. The `force` field is undocumented and its effect is
-unverified (it may interrupt the running turn), so it is not used. A reply that is neither accepted nor an explicit
-refusal stays `unknown` and is not retried blindly; `status: "error"` or a 4xx is a failed send. The working
-state comes from the chat's transcript, so it stays right while a message waits in Cursor's queue. The decision is
-`classify_send_reply` in `adapters/cursor.rs`, with unit tests over mock bridge replies.
+messages from other processes in.
 
 `uninstall` unloads both jobs and stops what runs on demand (a refusal stops it there, with nothing deleted), removes
 the agents' registrations Sidevoice wrote (current or not), then the owned data and releases. At the very end it looks at

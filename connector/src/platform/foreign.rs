@@ -1,5 +1,5 @@
-//! Endpoints another program owns and names: the inbox an agent's session binds, an agent daemon's control socket,
-//! an editor's bridge. They are not ours (decision "Exceptions may exist for integrations with
+//! Endpoints another program owns and names: the inbox an agent's session binds, an agent daemon's control socket.
+//! They are not ours (decision "Exceptions may exist for integrations with
 //! third-party sockets/IPC", 2026-10-21): their name, their place and their protocol are the agent's, so unlike
 //! [`super::ipc`] nothing here makes, names or secures one. What is checked is who serves it: a connection is handed
 //! out only once the process at the other end is this user's, because what callers write first is the agent's token

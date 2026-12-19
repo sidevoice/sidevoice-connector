@@ -95,7 +95,7 @@ fn codex_names_its_conversation_in_each_calls_meta() {
     );
     assert_eq!(refused["isError"], true, "{refused}");
     let text = refused["content"][0]["text"].as_str().unwrap_or("");
-    for named in ["Codex", "Claude Code", "Cursor"] {
+    for named in ["Codex", "Claude Code", "Grok Build"] {
         assert!(text.contains(named), "{named} in {text}");
     }
     assert!(

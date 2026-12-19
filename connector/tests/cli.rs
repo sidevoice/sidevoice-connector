@@ -55,7 +55,7 @@ fn agents_lists_in_english_or_as_json_and_failures_carry_a_stable_key() {
     // profile: what is listed is what this machine has installed.
     assert!(
         ids.iter()
-            .all(|id| ["claude", "codex", "cursor"].contains(id)),
+            .all(|id| ["claude", "codex", "grok"].contains(id)),
         "{value}"
     );
     for row in value["agents"].as_array().unwrap() {

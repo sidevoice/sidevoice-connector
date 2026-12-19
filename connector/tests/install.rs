@@ -32,14 +32,14 @@ fn settings() -> BTreeMap<String, String> {
     ])
 }
 
-/// Where a test installs Cursor (`cursor_installed`): its CLI on the fake login PATH.
-fn cursor_program(profile: &Profile) -> PathBuf {
-    profile.root.join("cursor-bin/cursor-agent")
+/// Where a test installs Codex (`codex_installed`): its CLI on the fake login PATH.
+fn codex_program(profile: &Profile) -> PathBuf {
+    profile.root.join("codex-bin/codex")
 }
 
-/// Cursor installed in the profile: a stand-in of its CLI.
-fn cursor_installed(profile: &Profile) {
-    let program = cursor_program(profile);
+/// Codex installed in the profile: a stand-in of its CLI.
+fn codex_installed(profile: &Profile) {
+    let program = codex_program(profile);
     fs::create_dir_all(program.parent().unwrap()).unwrap();
     fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
     Files::make_executable(&program);
@@ -62,7 +62,7 @@ fn run(profile: &Profile, program: &Path, args: &[&str]) -> (bool, Value) {
             "SIDEVOICE_TEST_LOGIN_PATH",
             format!(
                 "{}:/usr/bin:/bin",
-                cursor_program(profile).parent().unwrap().display()
+                codex_program(profile).parent().unwrap().display()
             ),
         )
         .args(args)
@@ -117,7 +117,7 @@ fn install_runs_the_pair_connects_no_agent_and_uninstall_leaves_only_the_locks()
     let root = package(&at, &archive, &record, record["sha256"].as_str().unwrap());
     let program = root.join(connector_program());
     let profile = Profile::new("install");
-    cursor_installed(&profile);
+    codex_installed(&profile);
     let _teardown = Teardown(&profile, program.clone());
 
     let (ok, installed) = run(&profile, &program, &["install"]);
@@ -173,44 +173,24 @@ fn install_runs_the_pair_connects_no_agent_and_uninstall_leaves_only_the_locks()
     });
     mcp.stop();
 
-    // Cursor (its CLI is installed) is found and left without Sidevoice, with the command that
-    // connects it; connected with it, it runs the installation's command. Windows reads the login PATH from the
-    // registry, so a stand-in shell cannot put Cursor's CLI on it: nothing of Cursor is checked there.
-    let cursor = profile.root.join("cursor/config/mcp.json");
+    // Codex (its CLI is installed) is found and left without Sidevoice, with the command that connects it. Windows
+    // reads the login PATH from the registry, so a stand-in shell cannot put Codex's CLI on it: nothing of Codex is
+    // checked there.
     if cfg!(unix) {
         assert_eq!(
-            installed["agents"]["cursor"]["outcome"], "not-connected",
+            installed["agents"]["codex"]["outcome"], "not-connected",
             "{installed}"
         );
         assert_eq!(
-            installed["agents"]["cursor"]["command"], "npx sidevoice agents connect cursor",
+            installed["agents"]["codex"]["command"], "npx sidevoice agents connect codex",
             "{installed}"
         );
-        assert!(
-            read_json(&cursor).is_none_or(|config| config["mcpServers"].get("sidevoice").is_none()),
-            "installing connected Cursor"
-        );
-        let (ok, connected) = run(&profile, &stable, &["agents", "connect", "cursor"]);
-        assert!(ok, "{connected}");
-        let config = read_json(&cursor).unwrap();
-        assert_eq!(
-            config["mcpServers"]["sidevoice"]["command"],
-            stable.to_string_lossy().as_ref(),
-            "{config}"
-        );
-        assert_eq!(config["mcpServers"]["sidevoice"]["args"][0], "mcp");
     }
 
     // Again: the same release, restarted and verified (a new core).
     let (ok, again) = run(&profile, &program, &["install"]);
     assert!(ok, "{again}");
     assert_eq!(again["action"], "reinstalled", "{again}");
-    if cfg!(unix) {
-        assert_eq!(
-            again["agents"]["cursor"]["outcome"], "registered",
-            "{again}"
-        );
-    }
     let first_core = status["core"]["pid"].as_u64().unwrap();
     wait_gone(first_core, "the core before the reinstall exited");
     let restarted = until("the pair answers again", 60, || {
@@ -225,22 +205,12 @@ fn install_runs_the_pair_connects_no_agent_and_uninstall_leaves_only_the_locks()
     let (ok, removed) = run(&profile, uninstaller, &["uninstall"]);
     assert!(ok, "{removed}");
     assert_eq!(removed["state"], "absent", "{removed}");
-    if cfg!(unix) {
-        assert_eq!(
-            removed["agents"]["cursor"]["outcome"], "removed",
-            "{removed}"
-        );
-    }
     wait_gone(
         restarted["core"]["pid"].as_u64().unwrap(),
         "the core exited at uninstall",
     );
     assert!(!releases.exists(), "{} is left", releases.display());
     assert!(!endpoint_exists(&profile.connector_endpoint()));
-    if cfg!(unix) {
-        let config = read_json(&cursor).unwrap();
-        assert!(config["mcpServers"].get("sidevoice").is_none(), "{config}");
-    }
     assert!(profile.data().join("node-stopped.json").exists());
     assert_eq!(
         removed["data_dir"]["kept"],

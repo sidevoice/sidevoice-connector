@@ -115,11 +115,6 @@ pub struct Programs {
     pub npm: Option<crate::agents::npm::NativePackage>,
 }
 
-/// No places outside PATH.
-pub fn no_fallbacks(_: &Roots) -> Vec<PathBuf> {
-    Vec::new()
-}
-
 /// Registering Sidevoice with an agent, reading its state, and removing only an entry Sidevoice wrote.
 pub trait Registration: Send + Sync {
     /// Registers Sidevoice with the agent: writes its entry, or writes again one an older Sidevoice wrote.
@@ -333,28 +328,6 @@ impl Manual {
             update,
             disconnect: vec![remove],
             replace: vec![remove_other, add],
-        }
-    }
-
-    /// An agent configured by a file: connecting adds `snippet` to `file`, disconnecting deletes the "sidevoice" entry
-    /// under `under`, updating deletes it and adds `snippet` again, and replacing deletes the other one there first.
-    pub fn by_file(file: &str, snippet: String, under: &str) -> Self {
-        let step = |snippet: String| ManualStep {
-            command: None,
-            snippet: Some(snippet),
-            file: Some(file.to_owned()),
-        };
-        let params = json!({"under": under});
-        let add = step(snippet);
-        let delete = step(message("agents.manual.delete-entry", &params));
-        Self {
-            connect: vec![add.clone()],
-            update: vec![delete.clone(), add.clone()],
-            disconnect: vec![delete],
-            replace: vec![
-                step(message("agents.manual.delete-other-entry", &params)),
-                add,
-            ],
         }
     }
 }
@@ -589,12 +562,14 @@ mod tests {
                 file: Some("/f".into()),
             })
         );
-        let file = Manual::by_file("/mcp.json", "{\"add\":1}".into(), "mcpServers");
-        assert_eq!(Manual::as_one(&file.update), file.connect.first().cloned());
-        assert_eq!(
-            Manual::as_one(&file.disconnect),
-            file.disconnect.first().cloned()
-        );
+        let snippet = |text: &str| ManualStep {
+            command: None,
+            snippet: Some(text.into()),
+            file: Some("/mcp.json".into()),
+        };
+        let (delete, add) = (snippet("delete"), snippet("add"));
+        assert_eq!(Manual::as_one(&[delete.clone(), add.clone()]), Some(add));
+        assert_eq!(Manual::as_one(std::slice::from_ref(&delete)), Some(delete));
         assert_eq!(Manual::as_one(&[]), None);
     }
 }

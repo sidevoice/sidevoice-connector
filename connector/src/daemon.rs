@@ -20,9 +20,6 @@ use tokio::time::Instant;
 
 mod binding;
 #[cfg(test)]
-#[path = "daemon/tests.rs"]
-mod bridge_tests;
-#[cfg(test)]
 mod contract_tests;
 mod files;
 mod record;
@@ -1650,7 +1647,7 @@ impl Daemon {
                     .await
                     .get(client_ref)
                     .cloned()
-                    .context("unknown editor conversation")?;
+                    .context("unknown conversation")?;
                 if !binding.detachable {
                     bail!("conversation cannot be adopted");
                 }

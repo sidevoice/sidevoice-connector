@@ -54,7 +54,7 @@ your machine (`@sidevoice/sidevoice-<os>-<cpu>`, with the core inside); installi
 
    It installs and starts this machine's core and lists the agents it finds. It connects none of them by itself:
    run in a terminal, it offers to connect them (none unless you choose); otherwise connect each one you want from
-   the desktop app, or with `npx sidevoice agents connect <claude|codex|grok|cursor>`. It tells you what, if anything,
+   the desktop app, or with `npx sidevoice agents connect <claude|codex|grok>`. It tells you what, if anything,
    needs a manual step (see [Supported agents](#supported-agents)). An agent you connected with an older Sidevoice
    stays connected.
 
@@ -72,8 +72,7 @@ your machine (`@sidevoice/sidevoice-<os>-<cpu>`, with the core inside); installi
 |---|---|---|
 | Claude Code | Connected when you choose it. | Delivered into the running session. |
 | Codex | Connected when you choose it, through the Codex CLI (without it, Sidevoice prints what to add to `~/.codex/config.toml`); then restart Codex. | Steered into the running turn through the Codex daemon (Codex 0.157 or later, session on the shared daemon); otherwise queued into the thread with `codex queue`. |
-| Grok Build 2.0 (CLI and Agents Window) | Connected when you choose it, in `~/.cursor/mcp.json` (which Grok reads); approve the new MCP server once. | Sent into the conversation through Grok's own agent-host daemon, idle or running (a running one queues it). |
-| Cursor (experimental) | Connected when you choose it, in `~/.cursor/mcp.json`; approve the new MCP server once. | Cursor offers no route of its own. The CLI receives it only in a chat started with `cursor-agent persist` (needs tmux); the editor, only through Cursor's Desktop Bridge (it must be on; SQLite support is bundled with the connector), once Cursor has recorded the chat's join call; until then nothing is sent. |
+| Grok Build 2.0 (CLI and Agents Window) | Connected when you choose it, through the Grok CLI (`~/.grok/config.toml`); approve the new MCP server once. | Sent into the conversation through Grok's own agent-host daemon, idle or running (a running one queues it). |
 
 Any other agent can receive through an HTTP endpoint of its own (`SIDEVOICE_DELIVERY_URL`).
 
@@ -99,7 +98,7 @@ English message.
 | `uninstall` | The reverse of `install`: stops Sidevoice, removes its service jobs and the agent registrations it wrote, then what it installed and its data. Agent configuration it did not write is never edited. |
 | `crash-reports <on\|off\|status>` | Whether this machine sends crash reports. It is the core's setting (one for the machine, the desktop app's switch too), so the core must be running; the connector sends its own reports and asks the core before it does. Off also deletes the connector's pending reports. |
 | `pair-device` | Prints a one-time code (and its QR) that pairs a device with this machine. |
-| `agents` | The agents on this machine and whether they use Sidevoice; `agents connect\|disconnect\|dismiss <claude\|codex\|grok\|cursor>` changes one. |
+| `agents` | The agents on this machine and whether they use Sidevoice; `agents connect\|disconnect\|dismiss <claude\|codex\|grok>` changes one. |
 | `service <install\|start\|stop\|restart\|status\|uninstall>` | Sidevoice at login: the core and the connector as two jobs of launchd or the systemd user manager. Without a service manager, Sidevoice runs on demand. |
 | `mcp` | The MCP server an agent starts, one per conversation. You do not run it yourself. |
 | `connector` | The per-machine process the MCP servers share; started on demand, gone when the last conversation leaves. |

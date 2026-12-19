@@ -2597,10 +2597,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// An agent of the registry the connector connects by itself, without its CLI: connected in any profile of the tests
-    /// (its configuration directory is there) once a stand-in of its program says it is installed.
-    fn agent_without_cli() -> &'static str {
-        crate::adapters::Registry::without_cli()
+    /// An agent of the registry whose CLI a stand-in plays: connected in any profile of the tests (its configuration
+    /// directory is there) once a stand-in of its program says it is installed.
+    fn agent_with_stand_in() -> &'static str {
+        crate::adapters::Registry::with_stand_in()
     }
 
     /// The agent's registration as a scan finds it, judged against the installation.
@@ -2625,7 +2625,6 @@ pub(crate) mod tests {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        assert!(!warnings.is_empty(), "{id} has warnings to give: {answer}");
         warnings
             .iter()
             .all(|warning| advice.contains(&warning.to_string()))
@@ -2637,12 +2636,12 @@ pub(crate) mod tests {
         let _turn = crate::agents::tests::agent_env().await;
         let fixture = Fixture::new("agents");
         let profile = &fixture.profile;
-        let id = agent_without_cli();
+        let id = agent_with_stand_in();
         let program = fixture
             .scratch
             .path()
             .join(target::exe_name("agent-program"));
-        crate::test_support::stand_in::Script::default().make(&program);
+        crate::test_support::stand_in::make(&program, &json!({"play": id}));
         let _installed = crate::agents::tests::EnvGuard::set(
             &format!("SIDEVOICE_{}_BIN", id.to_ascii_uppercase()),
             program.as_os_str(),
