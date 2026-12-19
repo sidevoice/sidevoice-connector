@@ -75,7 +75,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sidevoice-marker-{}", uuid::Uuid::new_v4()));
         let home = root.join("home");
         fs::create_dir_all(home.join("Applications")).unwrap();
-        let marker_file = home.join("Applications/Cursor.app");
+        let marker_file = home.join("Applications/Example.app");
         let launched = root.join("launched");
         fs::write(
             &marker_file,
@@ -86,7 +86,7 @@ mod tests {
             os: "macos",
             kind: "app_bundle",
             root: Root::Home,
-            path: "Applications/Cursor.app",
+            path: "Applications/Example.app",
         }];
         let roots = Roots::process(&home);
         assert_eq!(
@@ -103,20 +103,20 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sidevoice-marker-{}", uuid::Uuid::new_v4()));
         let local = root.join("LocalAppData");
         let program = root.join("ProgramFiles");
-        fs::create_dir_all(local.join("Programs/cursor")).unwrap();
+        fs::create_dir_all(local.join("Programs/example")).unwrap();
         fs::create_dir_all(&program).unwrap();
         let markers = [
             Marker {
                 os: "windows",
                 kind: "install_dir",
                 root: Root::LocalAppData,
-                path: "Programs/cursor",
+                path: "Programs/example",
             },
             Marker {
                 os: "windows",
                 kind: "install_dir",
                 root: Root::ProgramFiles,
-                path: "cursor",
+                path: "example",
             },
         ];
         let roots = Roots {

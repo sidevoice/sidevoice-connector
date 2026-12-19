@@ -1,8 +1,8 @@
 //! Sidevoice's entry in Grok Build 2.0: `grok mcp add|remove|list`, which edit `config.toml` in Grok's home. Grok merges
-//! the servers it also imports from `~/.cursor/mcp.json` and `~/.claude.json` by name, and `config.toml` wins (measured
-//! on 2.0.25), so this entry never loads twice next to Cursor's or Claude's, and connecting and disconnecting Grok
-//! leave those alone. It works with no `~/.cursor` at all. Disconnecting Grok while Cursor's file still names Sidevoice
-//! leaves Grok loading Cursor's entry, which this reads as not connected.
+//! the servers it also imports from other agents' MCP files by name, and `config.toml` wins (measured on 2.0.25), so
+//! this entry never loads twice next to an imported one, and connecting and disconnecting Grok leave those alone.
+//! Disconnecting Grok while an imported file still names Sidevoice leaves Grok loading that entry, which this reads as
+//! not connected.
 
 use super::Grok;
 use crate::adapters::markers::Root;
@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Where Grok's CLI is: `grok`, never the `agent` alias, which Cursor's own CLI also answers to; and where its
+/// Where Grok's CLI is: `grok`, never the `agent` alias, which another CLI also answers to; and where its
 /// installer puts it.
 pub(crate) const PROGRAMS: Programs = Programs {
     names: &["grok"],

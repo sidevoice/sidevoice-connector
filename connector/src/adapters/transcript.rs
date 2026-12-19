@@ -13,6 +13,8 @@ use tokio::time::Duration;
 pub enum Observed {
     /// The engine it runs on: `{model, effort, thinking}`.
     Engine(Value),
+    /// Whether it is working.
+    Working(bool),
     /// A delivered message's header, now in the transcript: it was read.
     Read(Value),
 }
@@ -24,6 +26,14 @@ pub trait TranscriptReader: Send + 'static {
     /// Whether this transcript is still the conversation's; following ends when it is not.
     fn current(&self) -> bool {
         true
+    }
+    /// Whether what it says of working may be told yet.
+    fn authenticated(&self) -> bool {
+        true
+    }
+    /// Whether the harness may rewrite the file in place, so a changed tail means reading it again from the top.
+    fn rewritten_in_place(&self) -> bool {
+        false
     }
     /// What one line says.
     fn item(&mut self, item: &Value) -> Vec<Observed>;
@@ -49,12 +59,18 @@ async fn follow_file<S, R: TranscriptReader>(watch: &Watch<S>, path: PathBuf, mu
     let mut file_id: Option<FileId> = None;
     let mut offset = 0u64;
     let mut partial = Vec::new();
+    let mut tail = Vec::new();
+    let mut working = None;
+    let mut catching_up = true;
+    let mut announced_initial = false;
     let mut oversized = false;
+    let rewritten_in_place = reader.rewritten_in_place();
     let mut identity_failures = IdentityFailures::default();
     loop {
         if watch.stopped() || !reader.current() {
             break;
         }
+        let authenticated = reader.authenticated();
         let Ok(mut input) = fs::File::open(&path) else {
             tokio::time::sleep(Duration::from_millis(400)).await;
             continue;
@@ -81,7 +97,27 @@ async fn follow_file<S, R: TranscriptReader>(watch: &Watch<S>, path: PathBuf, mu
             file_id = Some(current);
             offset = 0;
             partial.clear();
+            tail.clear();
+            working = None;
+            catching_up = true;
+            announced_initial = false;
             oversized = false;
+        }
+        if rewritten_in_place && !tail.is_empty() && offset >= tail.len() as u64 {
+            let mut current_tail = vec![0; tail.len()];
+            if input
+                .seek(SeekFrom::Start(offset - tail.len() as u64))
+                .is_ok()
+                && input.read_exact(&mut current_tail).is_ok()
+                && current_tail != tail
+            {
+                offset = 0;
+                partial.clear();
+                tail.clear();
+                working = None;
+                catching_up = true;
+                announced_initial = false;
+            }
         }
         let before = offset;
         if input.seek(SeekFrom::Start(offset)).is_ok() {
@@ -89,6 +125,12 @@ async fn follow_file<S, R: TranscriptReader>(watch: &Watch<S>, path: PathBuf, mu
             let limit = bytes.len().min(meta.len().saturating_sub(offset) as usize);
             if let Ok(count) = input.read(&mut bytes[..limit]) {
                 offset += count as u64;
+                if rewritten_in_place && count > 0 {
+                    tail.extend_from_slice(&bytes[..count]);
+                    if tail.len() > 64 {
+                        tail.drain(..tail.len() - 64);
+                    }
+                }
                 for segment in bytes[..count].split_inclusive(|byte| *byte == b'\n') {
                     if !oversized {
                         if partial.len() + segment.len() > 1 << 20 {
@@ -102,7 +144,13 @@ async fn follow_file<S, R: TranscriptReader>(watch: &Watch<S>, path: PathBuf, mu
                         if !oversized {
                             if let Ok(item) = serde_json::from_slice::<Value>(&partial) {
                                 for observed in reader.item(&item) {
-                                    report(watch, observed);
+                                    report(
+                                        watch,
+                                        observed,
+                                        &mut working,
+                                        catching_up,
+                                        authenticated,
+                                    );
                                 }
                             }
                         }
@@ -111,6 +159,15 @@ async fn follow_file<S, R: TranscriptReader>(watch: &Watch<S>, path: PathBuf, mu
                     }
                 }
             }
+        }
+        if catching_up && offset >= meta.len() {
+            catching_up = false;
+        }
+        if !catching_up && authenticated && !announced_initial {
+            if let Some(state) = working {
+                watch.set_working(state);
+            }
+            announced_initial = true;
         }
         // More of the file waits: read on at once. One 64 KiB read per poll took minutes to reach the end of a
         // large transcript, and a message delivered meanwhile stayed unconfirmed until then.
@@ -121,10 +178,23 @@ async fn follow_file<S, R: TranscriptReader>(watch: &Watch<S>, path: PathBuf, mu
     }
 }
 
-/// Tells one observation.
-fn report<S>(watch: &Watch<S>, observed: Observed) {
+/// Tells one observation. Working is only remembered while catching up or before the transcript is authenticated;
+/// the latest is told once both are past.
+fn report<S>(
+    watch: &Watch<S>,
+    observed: Observed,
+    working: &mut Option<bool>,
+    catching_up: bool,
+    authenticated: bool,
+) {
     match observed {
         Observed::Engine(engine) => watch.set_engine(engine),
+        Observed::Working(state) => {
+            *working = Some(state);
+            if !catching_up && authenticated {
+                watch.set_working(state);
+            }
+        }
         Observed::Read(header) => {
             if let Some(message_id) = header.get("message_id").and_then(Value::as_str) {
                 watch.read(message_id);

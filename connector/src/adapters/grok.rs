@@ -51,7 +51,7 @@ fn canonical(path: &Path) -> PathBuf {
 
 /// The endpoint of the Grok agent-host daemon whose command line is `args`: the `--listen` or `--socket` it names, when
 /// it is Grok's own (a socket under Grok's `home`, or a pipe of a `grok…` name). A daemon with no address listens where
-/// its environment says, and Cursor's, the same program, is never Grok's.
+/// its environment says, and another host's daemon of the same program is never Grok's.
 pub fn listen_route(args: &[String], home: &Path) -> Option<OsString> {
     if !args.iter().any(|arg| arg.contains("agent-host")) {
         return None;
@@ -198,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn other_programs_and_cursors_daemon_are_no_grok_daemon() {
+    fn other_programs_and_foreign_daemon_are_no_grok_daemon() {
         let home = Path::new("/h/.grok");
         assert_eq!(
             listen_route(

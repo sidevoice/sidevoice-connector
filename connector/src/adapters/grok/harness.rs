@@ -70,7 +70,7 @@ fn window(home: &Path, daemon: u32) -> Option<String> {
 }
 
 /// Whether an MCP client is Grok's. Its client says "Cursor", so the daemon that started this server tells: Grok's own
-/// (the same program as Cursor's) has Grok in its command line. `identify` then checks where it listens.
+/// has Grok in its command line. `identify` then checks where it listens.
 pub(crate) fn is_client(client: &Value) -> bool {
     client_name(client).starts_with("cursor")
         && Processes::parent(std::process::id())
@@ -137,9 +137,9 @@ impl Harness for Sessions {
         super::ADAPTER.id
     }
 
-    /// A CLI window's own server serves one conversation; one of a shared daemon or the Agents Window, several.
-    fn hosts_several_chats(&self, client: &Value, _client_capabilities: &Value) -> Option<bool> {
-        is_client(client).then(|| !served_by_window(&self.profile))
+    /// A CLI window's own server serves one conversation, whatever its client says it is (it says "Cursor").
+    fn hosts_several_chats(&self, _client: &Value, _client_capabilities: &Value) -> Option<bool> {
+        served_by_window(&self.profile).then_some(false)
     }
 
     fn registration(&self) -> &dyn Registration {
