@@ -335,7 +335,7 @@ fn t16_fetch_claim_ack_and_redelivery_use_the_real_core() {
     command.env("SIDEVOICE_THREAD", thread);
     let mut mcp = Mcp::start(command);
     mcp.initialize("turns-pull-client");
-    let joined = mcp.tool("voice_connect", json!({}));
+    let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
     assert_eq!(joined["delivery"], "get_messages", "{joined}");
     assert_eq!(joined["initial_reply_context"]["epoch"], 0, "{joined}");
     let selected = core_json(
@@ -373,7 +373,7 @@ fn t16_fetch_claim_ack_and_redelivery_use_the_real_core() {
     reconnected_command.env("SIDEVOICE_THREAD", thread);
     let mut mcp = Mcp::start(reconnected_command);
     mcp.initialize("turns-pull-reconnected");
-    let rejoined = mcp.tool("voice_connect", json!({}));
+    let rejoined = mcp.tool("voice_connect", json!({"title": "Pull"}));
     assert_eq!(rejoined["delivery"], "get_messages", "{rejoined}");
     let recovered = mcp.tool("get_messages", json!({}));
     assert_eq!(recovered["messages"][0]["message_id"], id, "{recovered}");
@@ -396,7 +396,7 @@ fn t16_fetch_claim_ack_and_redelivery_use_the_real_core() {
     resumed_command.env("SIDEVOICE_THREAD", thread);
     let mut mcp = Mcp::start(resumed_command);
     mcp.initialize("turns-pull-after-lost-ack");
-    mcp.tool("voice_connect", json!({}));
+    mcp.tool("voice_connect", json!({"title": "Pull"}));
     let duplicate = mcp.tool("get_messages", json!({"ack_ids":[id]}));
     assert_eq!(duplicate["acknowledged"], 0, "{duplicate}");
     assert_eq!(duplicate["count"], 0, "{duplicate}");
@@ -416,7 +416,7 @@ fn t02c_t02d_reply_during_an_open_turn_is_held_and_an_empty_turn_sends_no_note()
     command.env("SIDEVOICE_THREAD", thread);
     let mut mcp = Mcp::start(command);
     mcp.initialize("turns-refusal-client");
-    let joined = mcp.tool("voice_connect", json!({}));
+    let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
     assert_eq!(joined["delivery"], "get_messages", "{joined}");
     core_json(
         &profile.core_endpoint(),
@@ -483,7 +483,7 @@ fn t04_t05_non_editor_can_speak_first_in_push_and_pull() {
         );
         let mut mcp = Mcp::start(command);
         mcp.initialize("speak-first-client");
-        let joined = mcp.tool("voice_connect", json!({}));
+        let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
         let context = &joined["initial_reply_context"];
         assert_eq!(context["revision"], 0, "{joined}");
         assert_eq!(context["epoch"], 0, "{joined}");
@@ -512,7 +512,7 @@ fn t07_retry_identifiers_are_a_pair_and_one_pair_creates_one_reply() {
         .env("SIDEVOICE_DELIVERY_URL", &receiver.url);
     let mut mcp = Mcp::start(command);
     mcp.initialize("retry-ids-client");
-    let joined = mcp.tool("voice_connect", json!({}));
+    let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
     let conversation = joined["conversation"].clone();
     for single in [
         json!({"event_id":"event-only"}),
@@ -573,7 +573,7 @@ fn t07_recovered_attempt_allows_a_new_context_to_play_with_real_core() {
             .env("SIDEVOICE_DELIVERY_URL", &receiver.url);
         let mut mcp = Mcp::start(command);
         mcp.initialize("recover-first");
-        let joined = mcp.tool("voice_connect", json!({}));
+        let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
         core_json(
             &profile.core_endpoint(),
             "POST",
@@ -607,7 +607,7 @@ fn t07_recovered_attempt_allows_a_new_context_to_play_with_real_core() {
             .env("SIDEVOICE_DELIVERY_URL", &receiver.url);
         let mut mcp = Mcp::start(command);
         mcp.initialize("recover-second");
-        mcp.tool("voice_connect", json!({}));
+        mcp.tool("voice_connect", json!({"title": "Pull"}));
         let recovered = mcp.tool(
             "voice_say",
             json!({"conversation":thread,"text":"First answer",
@@ -662,7 +662,7 @@ fn t16_large_valid_pull_page_arrives_in_complete_cursor_order() {
     command.env("SIDEVOICE_THREAD", thread);
     let mut mcp = Mcp::start(command);
     mcp.initialize("pull-large-client");
-    mcp.tool("voice_connect", json!({}));
+    mcp.tool("voice_connect", json!({"title": "Pull"}));
     let selected = core_json(
         &profile.core_endpoint(),
         "POST",
@@ -736,7 +736,7 @@ fn actual_notice(
     );
     let mut mcp = Mcp::start(command);
     mcp.initialize("notice-client");
-    let joined = mcp.tool("voice_connect", json!({}));
+    let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
     core_json(
         &profile.core_endpoint(),
         "POST",
@@ -911,7 +911,7 @@ fn text_only_written_hearing_is_confirmed_without_an_audio_target_in_both_modes(
         );
         let mut mcp = Mcp::start(command);
         mcp.initialize("written-hearing-client");
-        let joined = mcp.tool("voice_connect", json!({}));
+        let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
         core_json(
             &profile.core_endpoint(),
             "POST",
@@ -1082,7 +1082,7 @@ fn t02c_t02d_held_reply_meets_words_or_empty_input_in_both_modes() {
             );
             let mut mcp = Mcp::start(command);
             mcp.initialize("refusal-client");
-            mcp.tool("voice_connect", json!({}));
+            mcp.tool("voice_connect", json!({"title": "Pull"}));
             core_json(
                 &profile.core_endpoint(),
                 "POST",
@@ -1175,7 +1175,7 @@ fn t04a_multiple_publications_keep_core_playback_fifo_in_both_modes() {
         );
         let mut mcp = Mcp::start(command);
         mcp.initialize("fifo-client");
-        let joined = mcp.tool("voice_connect", json!({}));
+        let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
         core_json(
             &profile.core_endpoint(),
             "POST",
@@ -1231,7 +1231,7 @@ fn t06e_no_return_notice_without_a_miss_or_after_another_device_heard() {
         );
         let mut mcp = Mcp::start(command);
         mcp.initialize("no-return-client");
-        let joined = mcp.tool("voice_connect", json!({}));
+        let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
         core_json(
             &profile.core_endpoint(),
             "POST",
@@ -1305,7 +1305,7 @@ fn t16_failed_injection_and_pull_expose_identical_real_notice_fields() {
         .env("SIDEVOICE_DELIVERY_URL", &receiver.url);
     let mut mcp = Mcp::start(command);
     mcp.initialize("notice-parity-client");
-    let joined = mcp.tool("voice_connect", json!({}));
+    let joined = mcp.tool("voice_connect", json!({"title": "Pull"}));
     core_json(
         &profile.core_endpoint(),
         "POST",
@@ -1352,7 +1352,7 @@ fn t16_failed_injection_and_pull_expose_identical_real_notice_fields() {
             .ok()
             .filter(|message| message["notice"]["kind"] == "reply_not_heard")
     });
-    let switched = mcp.tool("voice_connect", json!({}));
+    let switched = mcp.tool("voice_connect", json!({"title": "Pull"}));
     assert_eq!(switched["delivery"], "push", "{switched}");
     let pulled = until("same notice in pull", 15, || {
         let page = mcp.tool("get_messages", json!({}));
@@ -1395,7 +1395,7 @@ fn t16_failed_injection_and_pull_expose_identical_real_notice_fields() {
         .env("SIDEVOICE_DELIVERY_URL", &receiver.url);
     let mut mcp = Mcp::start(command);
     mcp.initialize("notice-parity-after-claim-release");
-    mcp.tool("voice_connect", json!({}));
+    mcp.tool("voice_connect", json!({"title": "Pull"}));
     other.report_playback(
         "parity-utterance",
         "interrupted",
@@ -1445,7 +1445,7 @@ fn t02c_t02d_backlogged_other_conversation_does_not_disturb_a_held_reply() {
         command.env("SIDEVOICE_THREAD", &thread);
         let mut mcp = Mcp::start(command);
         mcp.initialize("backlog-client");
-        mcp.tool("voice_connect", json!({}));
+        mcp.tool("voice_connect", json!({"title": "Pull"}));
         core_json(
             &profile.core_endpoint(),
             "POST",
@@ -1603,7 +1603,7 @@ fn a_conversation_rejoins_by_itself_when_its_mcp_server_starts_again_until_it_le
         || std::fs::read_dir(profile.data().join("rejoin")).map_or(0, |entries| entries.count());
 
     let mut mcp = start("rejoin-first");
-    mcp.tool("voice_connect", json!({}));
+    mcp.tool("voice_connect", json!({"title": "Pull"}));
     assert_eq!(records(), 1);
     mcp.stop();
 
