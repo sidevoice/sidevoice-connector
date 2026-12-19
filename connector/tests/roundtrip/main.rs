@@ -25,3 +25,4 @@ mod driver;
 mod grok;
 mod mock;
 mod openclaw;
+mod opencode;
