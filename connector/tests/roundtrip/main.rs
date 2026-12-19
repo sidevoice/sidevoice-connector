@@ -8,10 +8,10 @@
 //!
 //! ```text
 //! cargo xtask core        # once: the pinned core (target/sidevoice-core)
-//! cargo test -p sidevoice-connector --test roundtrip -- --ignored --nocapture
+//! cargo test -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! A new harness: one module with a [`driver::Route`] and an [`driver::Agent`], and one test below. Its CLI's
+//! A new harness: one module with a `join` function (see [`driver::run`]), and one test below. Its CLI's
 //! model API is one the mock already speaks (`mock.rs`), or one more `parse_*`/`render_*` there.
 #![allow(clippy::disallowed_macros)] // test output is not logging
 #[path = "../support/mod.rs"]
@@ -26,14 +26,14 @@ mod opencode;
 #[test]
 #[ignore = "needs the pinned core and a Claude Code CLI: see the header"]
 fn claude_code() {
-    driver::run(&claude::Claude);
+    driver::run("claude", claude::join);
 }
 
 #[cfg(unix)]
 #[test]
 #[ignore = "needs the pinned core and a Codex CLI: see the header"]
 fn codex() {
-    driver::run(&codex::Codex);
+    driver::run("codex", codex::join);
 }
 
 #[test]
