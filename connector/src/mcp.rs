@@ -431,7 +431,7 @@ fn diagnosis(
         "logs":facts.logs,
     });
     if facts.several_chats {
-        report["note"] = json!("Several chats of this window are joined: pass the conversation id voice_connect returned in this chat to see its route and deliveries.");
+        report["note"] = json!("Several chats of this client are joined: pass the conversation id voice_connect returned in this chat to see its route and deliveries.");
     }
     report
 }
@@ -730,7 +730,7 @@ impl Facade {
                     response["voice_in"] = json!(format!("Voice reaches this conversation by itself, but not yet ({reason}): until then nothing is sent."));
                 }
                 if several {
-                    response["speak_first"] = json!(format!("Other chats of this window can join too. Remember this chat's conversation id ({id}): voice_status, voice_disconnect and get_messages need it when several chats are joined. To speak before the person has said anything by voice, call voice_say with conversation \"{id}\" and no session_id. To answer a voice message, use its session_id and revision as usual."));
+                    response["speak_first"] = json!(format!("Other chats of this client can join too. Remember this chat's conversation id ({id}): voice_status, voice_disconnect and get_messages need it when several chats are joined. To speak before the person has said anything by voice, call voice_say with conversation \"{id}\" and no session_id. To answer a voice message, use its session_id and revision as usual."));
                 }
                 Ok(response)
             }
@@ -798,7 +798,7 @@ impl Facade {
                         "conversations":conversations,"closed_by_client":closed_now.iter().filter_map(|item| item.as_str()).map(|name| json!({
                             "title":closed_titles.get(name),"note":closed_note(closed_reasons.get(name).and_then(Value::as_str).unwrap_or("closed_from_client"))
                         })).collect::<Vec<_>>(),
-                        "note":"Chats of this window are joined, and this call does not say which chat is asking. If voice_connect returned a conversation id in this chat, pass it as conversation to ask about this one; if it never did, this chat is not joined."}),
+                        "note":"Chats of this client are joined, and this call does not say which chat is asking. If voice_connect returned a conversation id in this chat, pass it as conversation to ask about this one; if it never did, this chat is not joined."}),
                     );
                 }
                 let chosen = self.pick(named).await?;
@@ -1077,7 +1077,7 @@ impl Facade {
                     self.adopt_by_id(name).await;
                 }
                 if self.several_chats() && named.is_none() {
-                    bail!("Several chats of this window may be joined; pass the conversation id voice_connect returned in this chat.");
+                    bail!("Several chats of this client may be joined; pass the conversation id voice_connect returned in this chat.");
                 }
                 // Leaving is for good, whatever the daemon answers: a rejoin in flight is waited for, none follows, and
                 // the record goes before the daemon is asked, also when this conversation is not joined (yet).
@@ -1150,7 +1150,7 @@ impl Facade {
             .map(|binding| format!("\"{}\"", binding.title))
             .collect::<Vec<_>>()
             .join(", ");
-        bail!("Several chats of this window are joined ({titles}); pass conversation: the id voice_connect returned in this chat.")
+        bail!("Several chats of this client are joined ({titles}); pass conversation: the id voice_connect returned in this chat.")
     }
 
     /// A conversation another façade of this client left, taken over by its id: only by a façade serving several chats,
@@ -1205,10 +1205,10 @@ fn tools() -> Vec<Tool> {
         ("voice_connect", "Connect this conversation to voice. Only on an explicit request to join or enable voice. What the person says is put into this conversation by itself whenever this harness allows it; when it does not, the reply's voice_in says to read it with get_messages. The reply includes the core's initial_reply_context for speaking first. If its inbound.ok is false, explain inbound's reason and remedy without changing settings unasked.", json!({"title":{"type":"string","minLength":1,"description":"Required, not blank: a short label of what this conversation is about"}}), vec!["title"]),
         ("voice_say", "Publish a spoken reply with the session_id, revision and epoch from the message tag. The spoken reply is self-contained: never defer content to the written reply; one reply per message, the whole answer; one topic at a time; follow the style= tag and the server instructions. To speak first, pass conversation and use the initial_reply_context from voice_connect. Replies in one epoch play in publication order: only checkpoints during long work come in between. For an idempotent retry, reuse both event_id and utterance_id unchanged. A reply published while the person is speaking is held: it plays if they say nothing, and their next message says if they did not hear it; held for more than about 30 seconds it is dropped and comes back as an unheard note. A saved reply is not proof it was heard.", json!({"text":{"type":"string"},"session_id":{"type":"string"},"revision":{"type":"integer","minimum":0},"epoch":{"type":"integer","minimum":0},"conversation":{"type":"string","description":"The conversation id voice_connect returned in this chat: to speak first"},"event_id":{"type":"string","description":"Supply with utterance_id and reuse both unchanged on retry"},"utterance_id":{"type":"string","description":"Supply with event_id and reuse both unchanged on retry"},"language":{"type":"string","description":"The language of the reply, as a code: es, en, fr, it, pt or hi are the ones known now; the room decides what it speaks"}}), vec!["text"]),
         ("get_messages", "Call it when voice_connect's voice_in says so, at the start of each turn and between steps, or whenever you expect a message you have not seen. Read, in order, this conversation's input that has not reached it by itself: everything when this harness cannot receive input, otherwise only what injection could not deliver. Messages include stable IDs, full notice evidence, an envelope (tag line) and a journal position. Pass ack_ids only after consuming them. Without an acknowledgement, a claimed message is returned again; after is a journal position, not an acknowledgement.", json!({"conversation":{"type":"string","description":"Conversation id when several chats are joined"},"operation":{"type":"string","description":"get (default) or check"},"after":{"type":"integer","minimum":0},"ack_ids":{"type":"array","items":{"type":"string"}}}), vec![]),
-        ("voice_disconnect", "Leave voice. The conversation and its work continue in writing.", json!({"conversation":{"type":"string","description":"Only when several chats of this window are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
+        ("voice_disconnect", "Leave voice. The conversation and its work continue in writing.", json!({"conversation":{"type":"string","description":"Only when several chats of this client are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
         ("voice_pair_device", "Generate a one-time code to pair the person's device (the desktop app or a browser) with this machine. When the person asks for a code or asks to pair their device, call this tool and show its code, QR, validity and address as returned. Do not ask the person to generate the device code. Never call it on your own initiative.", json!({}), vec![]),
-        ("voice_status", "Whether voice can currently reach this conversation.", json!({"conversation":{"type":"string","description":"Only when several chats of this window are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
-        ("voice_diagnose", "Read-only diagnostics for when something does not arrive or is not heard: versions, the core and its link, this conversation's harness and whether messages get into it (and why not), its last deliveries and whether each was read, and where the logs are. Never message text, keys or tokens. Changes nothing. When the person says Sidevoice is not working, you can also read this machine's Sidevoice logs at the locations it reports. If the problem seems to be in their app, ask them to copy the app's logs from its logs viewer in Settings and paste them here; you cannot fetch app logs or crash reports yourself.", json!({"conversation":{"type":"string","description":"Only when several chats of this window are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
+        ("voice_status", "Whether voice can currently reach this conversation.", json!({"conversation":{"type":"string","description":"Only when several chats of this client are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
+        ("voice_diagnose", "Read-only diagnostics for when something does not arrive or is not heard: versions, the core and its link, this conversation's harness and whether messages get into it (and why not), its last deliveries and whether each was read, and where the logs are. Never message text, keys or tokens. Changes nothing. When the person says Sidevoice is not working, you can also read this machine's Sidevoice logs at the locations it reports. If the problem seems to be in their app, ask them to copy the app's logs from its logs viewer in Settings and paste them here; you cannot fetch app logs or crash reports yourself.", json!({"conversation":{"type":"string","description":"Only when several chats of this client are joined: the conversation id voice_connect returned in this chat"}}), vec![]),
     ];
     // No `additionalProperties: false`: an argument this server does not know (an agent's own, or one a newer server
     // added) is ignored, never refused, by the server or by a client that checks calls against the schema.
