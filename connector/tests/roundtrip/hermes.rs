@@ -24,13 +24,18 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
     // Tool Search hides the MCP tools behind `tool_call`; FLOOD is more streamed words than the gateway's replay buffer (512).
     world.mock.hooks(Hooks {
         wrap: |name, args| {
-            let call = json!({"calls": [{"name": format!("mcp__sidevoice__{name}"), "arguments": args}]});
+            let call =
+                json!({"calls": [{"name": format!("mcp__sidevoice__{name}"), "arguments": args}]});
             ("tool_call".into(), call)
         },
         text: |words| {
-            words
-                .contains("FLOOD")
-                .then(|| "word ".repeat(700).split_inclusive(' ').map(Into::into).collect())
+            words.contains("FLOOD").then(|| {
+                "word "
+                    .repeat(700)
+                    .split_inclusive(' ')
+                    .map(Into::into)
+                    .collect()
+            })
         },
     });
     let program = std::env::var_os("SIDEVOICE_TEST_HERMES")

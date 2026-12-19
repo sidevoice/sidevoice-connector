@@ -85,8 +85,19 @@ const MARKERS: &[Marker] = &[
     },
 ];
 
+/// Hermes Agent, as the adapters' module root lists it.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "hermes",
+    display_name: "Hermes Agent",
+    is_client,
+    homes: &[HOME],
+    programs: &PROGRAMS,
+    private_id_prefixes: &[],
+    build: |profile| std::sync::Arc::new(Sessions::new(profile.clone())),
+};
+
 /// Whether an MCP client is Hermes. One server of Hermes serves all the sessions of its daemon.
-pub fn is_client(client: &Value) -> bool {
+fn is_client(client: &Value) -> bool {
     client.get("name").and_then(Value::as_str) == Some(CLIENT)
 }
 
@@ -402,7 +413,12 @@ async fn control(route: &Path, verb: &str, params: Value) -> Result<Value> {
 
 impl Harness for Sessions {
     fn id(&self) -> &'static str {
-        "hermes"
+        ADAPTER.id
+    }
+
+    /// One server of Hermes serves all the sessions of its daemon.
+    fn hosts_several_chats(&self, client: &Value, _client_capabilities: &Value) -> Option<bool> {
+        is_client(client).then_some(true)
     }
 
     fn registration(&self) -> &dyn Registration {

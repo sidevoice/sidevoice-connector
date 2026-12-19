@@ -99,11 +99,16 @@ impl Chats {
 
 impl Harness for Chats {
     fn id(&self) -> &'static str {
-        "cursor"
+        super::ADAPTER.id
     }
 
     fn registration(&self) -> &dyn Registration {
         &super::Cursor
+    }
+
+    /// Cursor's editor serves the chats of a window through one server; its CLI, one chat.
+    fn hosts_several_chats(&self, client: &Value, client_capabilities: &Value) -> Option<bool> {
+        is_cursor_client(client).then(|| is_editor(client_capabilities))
     }
 
     /// Cursor names itself in its MCP client info. Its editor declares MCP Apps support, and each of its chats that
