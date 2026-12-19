@@ -6,90 +6,77 @@
 //! `SIDEVOICE_TEST_OPENCODE`: the `opencode` program (default: `target/opencode` as `npm i --prefix target/opencode
 //! @opencode/cli` leaves it, else `PATH`). `SIDEVOICE_TEST_OPENCODE_PORT`: the service's port (default: its own).
 
-use super::driver::{Agent, Route, World};
+use super::driver::{World, MODEL};
 use super::support::until;
 use base64::Engine as _;
 use serde_json::{json, Value};
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub struct OpenCode;
-
-impl Route for OpenCode {
-    fn id(&self) -> &'static str {
-        "opencode"
-    }
-    fn busy_injection(&self) -> bool {
-        true
-    }
-    fn model(&self) -> &'static str {
-        "mock-opencode"
-    }
-    fn start(&self, world: &World) -> Box<dyn Agent> {
-        Box::new(self.session(world))
-    }
+pub fn join(world: &World) -> (String, Box<dyn Any>) {
+    let mut session = session(world);
+    session.prompt("JOIN voice");
+    (session.thread(), Box::new(session))
 }
 
-impl OpenCode {
-    fn session(&self, world: &World) -> Session {
-        let program = program();
-        let root = &world.profile.root;
-        let config = root.join("xdg/config/opencode");
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join("opencode.json"),
-            json!({"autoupdate":false,"share":"disabled","model":format!("mock/{}", self.model()),
-                "provider":{"mock":{"npm":"@ai-sdk/openai-compatible","name":"Mock",
-                    "options":{"baseURL":format!("{}/v1", world.mock.url),"apiKey":"x"},
-                    "models":{self.model():{"name":"Mock","tool_call":true,"limit":{"context":100000,"output":4000}}}}}})
-            .to_string(),
-        )
-        .unwrap();
-        // The connector adds its entry to this file (and must keep the provider).
-        world.register("opencode", program.parent().unwrap());
-        let state = root.join("home/.local/state");
-        let opencode = |args: &[&str]| {
-            let output = world
-                .profile
-                .command(&program)
-                .env("XDG_DATA_HOME", root.join("home/.local/share"))
-                .env("XDG_STATE_HOME", &state)
-                .env("XDG_CACHE_HOME", root.join("home/.cache"))
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "opencode {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        if let Ok(port) = std::env::var("SIDEVOICE_TEST_OPENCODE_PORT") {
-            opencode(&["service", "set", "port", &port]);
-        }
-        opencode(&["service", "start"]);
-        let record: Value = serde_json::from_slice(
-            &std::fs::read(state.join("opencode/service.json")).expect("the service's record"),
-        )
-        .unwrap();
-        Session {
-            program,
-            env: world.profile.env(),
-            xdg: [
-                ("XDG_DATA_HOME", root.join("home/.local/share")),
-                ("XDG_STATE_HOME", state),
-                ("XDG_CACHE_HOME", root.join("home/.cache")),
-            ],
-            url: record["url"].as_str().unwrap().to_owned(),
-            auth: format!(
-                "Basic {}",
-                base64::engine::general_purpose::STANDARD
-                    .encode(format!("opencode:{}", record["password"].as_str().unwrap()))
-            ),
-            cwd: root.clone(),
-            model: self.model(),
-            id: None,
-        }
+fn session(world: &World) -> Session {
+    let program = program();
+    let root = &world.profile.root;
+    let config = root.join("xdg/config/opencode");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("opencode.json"),
+        json!({"autoupdate":false,"share":"disabled","model":format!("mock/{MODEL}"),
+            "provider":{"mock":{"npm":"@ai-sdk/openai-compatible","name":"Mock",
+                "options":{"baseURL":format!("{}/v1", world.mock.url),"apiKey":"x"},
+                "models":{MODEL:{"name":"Mock","tool_call":true,"limit":{"context":100000,"output":4000}}}}}})
+        .to_string(),
+    )
+    .unwrap();
+    // The connector adds its entry to this file (and must keep the provider).
+    world.register("opencode", program.parent().unwrap());
+    let state = root.join("home/.local/state");
+    let opencode = |args: &[&str]| {
+        let output = world
+            .profile
+            .command(&program)
+            .env("XDG_DATA_HOME", root.join("home/.local/share"))
+            .env("XDG_STATE_HOME", &state)
+            .env("XDG_CACHE_HOME", root.join("home/.cache"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "opencode {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    if let Ok(port) = std::env::var("SIDEVOICE_TEST_OPENCODE_PORT") {
+        opencode(&["service", "set", "port", &port]);
+    }
+    opencode(&["service", "start"]);
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(state.join("opencode/service.json")).expect("the service's record"),
+    )
+    .unwrap();
+    Session {
+        program,
+        env: world.profile.env(),
+        xdg: [
+            ("XDG_DATA_HOME", root.join("home/.local/share")),
+            ("XDG_STATE_HOME", state),
+            ("XDG_CACHE_HOME", root.join("home/.cache")),
+        ],
+        url: record["url"].as_str().unwrap().to_owned(),
+        auth: format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD
+                .encode(format!("opencode:{}", record["password"].as_str().unwrap()))
+        ),
+        cwd: root.clone(),
+        id: None,
     }
 }
 
@@ -110,7 +97,6 @@ struct Session {
     url: String,
     auth: String,
     cwd: PathBuf,
-    model: &'static str,
     id: Option<String>,
 }
 
@@ -132,9 +118,7 @@ impl Session {
         .unwrap_or_else(|error| panic!("{method} {path}: {error}"));
         serde_json::from_str(&answer.body_mut().read_to_string().unwrap()).unwrap()
     }
-}
 
-impl Agent for Session {
     fn prompt(&mut self, text: &str) {
         let id = match &self.id {
             Some(id) => id.clone(),
@@ -142,7 +126,7 @@ impl Agent for Session {
                 let made = self.call(
                     "POST",
                     "/api/session",
-                    Some(json!({"model":{"providerID":"mock","id":self.model},"location":{"directory":self.cwd}})),
+                    Some(json!({"model":{"providerID":"mock","id":MODEL},"location":{"directory":self.cwd}})),
                 );
                 let id = made["data"]["id"]
                     .as_str()
@@ -191,10 +175,8 @@ impl Drop for Session {
 /// turn): a turn that is running (`SLOW`, 8 s) gets the person's message, and OpenCode delivers it into that turn before
 /// its next model call (`delivery: steer`), not after the turn has ended on its own.
 pub fn busy_steer() {
-    let Some(world) = World::start("opencode-busy") else {
-        return;
-    };
-    let mut session = OpenCode.session(&world);
+    let world = World::start("opencode-busy");
+    let mut session = session(&world);
     session.prompt("JOIN voice");
     let thread = session.thread();
     until("the connector binds the conversation", 60, || {

@@ -34,3 +34,22 @@ async fn a_chat_that_is_not_joined_does_not_read_the_joined_one() {
         .unwrap_err();
     assert_eq!(error.to_string(), "unknown conversation");
 }
+
+/// A call of such a client that does not say which chat it is gets that error: it must not read, or answer into, the
+/// joined chat.
+#[tokio::test]
+async fn a_call_that_does_not_name_its_chat_is_refused() {
+    let scratch = crate::test_support::temp_dir("mcp-unnamed");
+    let profile = Profile::for_test(scratch.path(), &Registry::homes());
+    let facade = Facade::new(profile);
+    facade.several_chats.store(true, Ordering::Relaxed);
+    let client = json!({"name":"opencode","version":"2.6.1"});
+    let error = facade
+        .invoke("get_messages", json!({}), json!({}), client, json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("did not say which session"),
+        "{error}"
+    );
+}

@@ -39,7 +39,7 @@ fn codex() {
 #[test]
 #[ignore = "needs the pinned core and an OpenCode 2 CLI (`@opencode/cli`): see the header"]
 fn opencode() {
-    driver::run(&opencode::OpenCode);
+    driver::run("opencode", opencode::join);
 }
 
 #[test]

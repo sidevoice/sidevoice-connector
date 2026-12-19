@@ -659,7 +659,8 @@ impl Facade {
                 client: &client,
                 client_capabilities: &client_caps,
             };
-            if let Ok(Some(conversation)) = self.registry.identify(&call) {
+            // A call that does not say which chat it is must not fall to another: its error is the answer.
+            if let Some(conversation) = self.registry.identify(&call)? {
                 args["conversation"] = json!(conversation.id);
             }
         }
