@@ -7,6 +7,7 @@ mod harness;
 pub mod health;
 mod http;
 pub(crate) mod markers;
+pub mod openclaw;
 pub mod registration;
 mod transcript;
 mod watch;
