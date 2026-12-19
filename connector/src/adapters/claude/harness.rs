@@ -52,7 +52,7 @@ impl Sessions {
 
 impl Harness for Sessions {
     fn id(&self) -> &'static str {
-        "claude"
+        super::ADAPTER.id
     }
 
     fn registration(&self) -> &dyn Registration {
@@ -328,6 +328,7 @@ mod tests {
                 meta: &json!({}),
                 client: &json!({"name":"claude-code"}),
                 client_capabilities: &json!({}),
+                ..Default::default()
             })
             .unwrap()
             .expect("a headless Claude Code session is one of Claude Code's");

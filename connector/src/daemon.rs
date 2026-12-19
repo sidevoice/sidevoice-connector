@@ -221,6 +221,8 @@ impl Daemon {
                 Status::Idle => Some(false),
                 Status::Unknown => None,
             };
+            // Receipt before idle: a turn that ends in this tick has read what it was sent.
+            self.check_received(&binding).await;
             let told = *binding.working.lock().await;
             if let Some(working) = working.filter(|working| told != Some(*working)) {
                 self.report_working(&binding, working).await;
@@ -229,7 +231,6 @@ impl Daemon {
                 self.report_engine(&binding, model.engine()).await;
             }
             *binding.state.lock().await = state;
-            self.check_received(&binding).await;
         }
     }
 
