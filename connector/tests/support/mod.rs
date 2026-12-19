@@ -423,12 +423,17 @@ pub fn connector_ipc(endpoint: &Endpoint, method: &str) -> Option<Value> {
 
 /// The connector's whole answer to one command with no parameters: `{id, ok, result}`, or `{id, ok: false, error, …}`.
 pub fn connector_answer(endpoint: &Endpoint, method: &str) -> Option<Value> {
+    connector_answer_with(endpoint, method, json!({}))
+}
+
+/// [`connector_answer`] with parameters.
+pub fn connector_answer_with(endpoint: &Endpoint, method: &str, params: Value) -> Option<Value> {
     let mut stream = LocalStream::connect(endpoint).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5)));
     writeln!(
         stream,
         "{}",
-        json!({"id": 1, "method": method, "params": {}})
+        json!({"id": 1, "method": method, "params": params})
     )
     .ok()?;
     let mut line = String::new();
@@ -471,7 +476,7 @@ pub fn core_http(
                 response
             })
             .await
-            .expect("the core answers within 15 s")
+            .unwrap_or_else(|_| panic!("{method} {path}: the core did not answer within 15 s"))
         });
     let response = String::from_utf8_lossy(&response).into_owned();
     let (head, payload) = response
