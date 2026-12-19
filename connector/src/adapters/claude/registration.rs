@@ -336,48 +336,10 @@ fn inbound_warning(profile: &Profile) -> Option<Warning> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::registration::{CliError, CliOutput};
+    use crate::adapters::registration::TestHost;
     use crate::platform::fs::TestFiles;
     use crate::platform::fs::{Files, Fs};
     use serde_json::json;
-
-    /// A host with no CLI to run: a state judged here never needs one.
-    struct Host(Profile);
-
-    impl AgentHost for Host {
-        fn profile(&self) -> &Profile {
-            &self.0
-        }
-        fn command(&self) -> &str {
-            "/nowhere/sidevoice"
-        }
-        fn args(&self) -> &[String] {
-            &[]
-        }
-        fn owns(&self, command: &str, args: &[String]) -> bool {
-            command == self.command() && args.is_empty()
-        }
-        fn mcp_env(&self) -> BTreeMap<String, String> {
-            BTreeMap::new()
-        }
-        fn find_program(&self, _: &Programs) -> Option<String> {
-            None
-        }
-        fn program(&self) -> Option<&str> {
-            None
-        }
-        fn run<'a>(
-            &'a self,
-            _cwd: &'a Path,
-            _binary: &'a str,
-            _args: Vec<String>,
-        ) -> BoxFuture<'a, Result<CliOutput, CliError>> {
-            panic!("the CLI was asked")
-        }
-        fn live(&self) -> Result<(), AgentError> {
-            Ok(())
-        }
-    }
 
     /// A profile whose Claude home is `home/.claude` (left to the default) or its own directory (`set`), created
     /// only when `exists`; and the user configuration file Claude Code reads there.
@@ -416,7 +378,7 @@ mod tests {
                 let (profile, file) = profile(&scratch, set, exists);
                 write(&file, b"{\"mcpServers\": {");
                 assert_eq!(
-                    state(&Host(profile), None).await,
+                    state(&TestHost(profile), None).await,
                     "invalid",
                     "set {set}, home there {exists}"
                 );
@@ -435,9 +397,9 @@ mod tests {
             &file,
             br#"{"mcpServers":{"sidevoice":{"command":"/nowhere/sidevoice","args":[]}},"other":1}"#,
         );
-        assert_eq!(state(&Host(profile.clone()), None).await, "unknown");
+        assert_eq!(state(&TestHost(profile.clone()), None).await, "unknown");
         write(&file, br#"{"mcpServers":{"other":{"command":"x"}}}"#);
-        assert_eq!(state(&Host(profile), None).await, "absent");
+        assert_eq!(state(&TestHost(profile), None).await, "absent");
     }
 
     #[tokio::test]
@@ -451,7 +413,7 @@ mod tests {
             let config = json!({"mcpServers": {"sidevoice": entry}});
             let bytes = serde_json::to_vec(&config).unwrap();
             write(&file, &bytes);
-            assert_eq!(state(&Host(profile.clone()), None).await, "foreign");
+            assert_eq!(state(&TestHost(profile.clone()), None).await, "foreign");
             assert_eq!(fs::read(&file).unwrap(), bytes);
         }
     }
@@ -475,7 +437,7 @@ mod tests {
             Ok(true),
             "the read waited on the FIFO, or did not refuse it"
         );
-        assert_eq!(state(&Host(profile), None).await, "invalid");
+        assert_eq!(state(&TestHost(profile), None).await, "invalid");
     }
 
     /// Links `file` to `name` in a dotfiles directory (outside Claude's and the home's), and returns where it leads.
@@ -505,7 +467,7 @@ mod tests {
             Ok(Some(json!({"mcpServers": {}})))
         );
         write(&target, b"{\"mcpServers\": {");
-        assert_eq!(state(&Host(profile), None).await, "invalid");
+        assert_eq!(state(&TestHost(profile), None).await, "invalid");
         assert_eq!(fs::read(&target).unwrap(), b"{\"mcpServers\": {");
     }
 
@@ -528,7 +490,7 @@ mod tests {
             Ok(true),
             "the read waited on the FIFO, or did not refuse it"
         );
-        assert_eq!(state(&Host(profile), None).await, "invalid");
+        assert_eq!(state(&TestHost(profile), None).await, "invalid");
     }
 
     /// What a link leads to is judged as the file itself: one others may write is refused (one another user owns is
@@ -547,7 +509,7 @@ mod tests {
             super::super::read_user_config(&profile),
             Err(super::super::Unreadable)
         );
-        assert_eq!(state(&Host(profile), None).await, "invalid");
+        assert_eq!(state(&TestHost(profile), None).await, "invalid");
     }
 
     /// A link that leads nowhere is unreadable, so the CLI is not run over it.
@@ -560,7 +522,7 @@ mod tests {
             super::super::read_user_config(&profile),
             Err(super::super::Unreadable)
         );
-        assert_eq!(state(&Host(profile), None).await, "invalid");
+        assert_eq!(state(&TestHost(profile), None).await, "invalid");
     }
 
     /// Through a dotfiles link, the entry is read as from the file: this installation's is `connected`, and one an
@@ -570,7 +532,7 @@ mod tests {
         let scratch = crate::test_support::temp_dir("claude-linked-entry");
         let (profile, file) = profile(&scratch, false, true);
         let target = linked(&scratch, &file, "claude.json");
-        let host = Host(profile);
+        let host = TestHost(profile);
         for (env, expected) in [(json!({}), "connected"), (json!({"OLD": "1"}), "owned-old")] {
             let config = json!({"mcpServers": {"sidevoice": {"type": "stdio",
                 "command": "/nowhere/sidevoice", "args": [], "env": env}}});
@@ -579,7 +541,7 @@ mod tests {
         }
     }
 
-    async fn state(host: &Host, binary: Option<&str>) -> String {
+    async fn state(host: &TestHost, binary: Option<&str>) -> String {
         Claude.entry_state(host, binary).await.unwrap().registration
     }
 }

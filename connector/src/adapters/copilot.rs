@@ -533,46 +533,7 @@ impl Registration for Copilot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::registration::{CliError, CliOutput};
-    use std::path::Path;
-
-    /// A host with no CLI to run: what is judged here never needs one.
-    struct Host(Profile);
-
-    impl AgentHost for Host {
-        fn profile(&self) -> &Profile {
-            &self.0
-        }
-        fn command(&self) -> &str {
-            "/nowhere/sidevoice"
-        }
-        fn args(&self) -> &[String] {
-            &[]
-        }
-        fn owns(&self, command: &str, args: &[String]) -> bool {
-            command == self.command() && args.is_empty()
-        }
-        fn mcp_env(&self) -> BTreeMap<String, String> {
-            BTreeMap::new()
-        }
-        fn find_program(&self, _: &Programs) -> Option<String> {
-            None
-        }
-        fn program(&self) -> Option<&str> {
-            None
-        }
-        fn run<'a>(
-            &'a self,
-            _: &'a Path,
-            _: &'a str,
-            _: Vec<String>,
-        ) -> BoxFuture<'a, Result<CliOutput, CliError>> {
-            panic!("the CLI was asked")
-        }
-        fn live(&self) -> Result<(), AgentError> {
-            Ok(())
-        }
-    }
+    use crate::adapters::registration::TestHost;
 
     fn profile() -> (Profile, tempfile::TempDir) {
         let scratch = crate::test_support::temp_dir("copilot");
@@ -741,7 +702,7 @@ mod tests {
     #[test]
     fn the_entry_is_judged_by_who_wrote_it_and_by_the_extension() {
         let (profile, _scratch) = profile();
-        let host = Host(profile);
+        let host = TestHost(profile);
         assert_eq!(registration_state(&host).registration, "not-connected");
         let file = home(host.profile()).join("mcp-config.json");
         let write = |command: &str| {
