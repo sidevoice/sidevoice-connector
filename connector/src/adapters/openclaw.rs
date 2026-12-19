@@ -55,6 +55,17 @@ pub(crate) const PROGRAMS: Programs = Programs {
     npm: None,
 };
 
+/// OpenClaw, as the adapters' module root lists it.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "openclaw",
+    display_name: "OpenClaw",
+    is_client: |client| client.get("name").and_then(Value::as_str) == Some(CLIENT),
+    homes: &[STATE_DIR],
+    programs: &PROGRAMS,
+    private_id_prefixes: &[],
+    build: |profile| std::sync::Arc::new(Sessions::new(profile.clone())),
+};
+
 /// OpenClaw, as Sidevoice is installed in it (its [`Registration`]).
 pub struct OpenClaw;
 

@@ -12,7 +12,7 @@ use sidevoice_connector::adapters::openclaw::request;
 use std::any::Any;
 use std::process::Stdio;
 
-pub fn join(world: &World) -> (String, Box<dyn Any>) {
+fn join(world: &World) -> (String, Box<dyn Any>) {
     let program = std::env::var_os("SIDEVOICE_TEST_OPENCLAW")
         .map(Into::into)
         .unwrap_or_else(|| {
@@ -132,4 +132,10 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
         .then_some(())
     });
     (key, Box::new((gateway, connector)))
+}
+
+#[test]
+#[ignore = "needs the pinned core and an OpenClaw CLI (with Node 24): see the header of main.rs"]
+fn openclaw() {
+    super::driver::run("openclaw", join);
 }
