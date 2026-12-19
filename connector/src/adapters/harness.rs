@@ -415,7 +415,17 @@ mod tests {
             let text = fs::read_to_string(&file).unwrap();
             for (number, line) in text.lines().enumerate() {
                 let lower = line.to_ascii_lowercase();
-                if let Some(name) = names.iter().find(|name| lower.contains(name.as_str())) {
+                // A name this short ("pi") is inside other words ("pid"): only the whole word is a mention.
+                let names_it = |name: &String| {
+                    if name.len() > 2 {
+                        lower.contains(name.as_str())
+                    } else {
+                        lower
+                            .split(|c: char| !c.is_ascii_alphanumeric())
+                            .any(|word| word == name)
+                    }
+                };
+                if let Some(name) = names.iter().find(|name| names_it(name)) {
                     leaks.push(format!(
                         "{}:{}: names {name}",
                         file.strip_prefix(&src).unwrap().display(),
