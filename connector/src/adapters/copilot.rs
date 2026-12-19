@@ -32,6 +32,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// GitHub Copilot CLI, as the adapters' module root lists it.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "copilot",
+    display_name: "GitHub Copilot CLI",
+    is_client: |client| super::client_name(client).contains("copilot"),
+    homes: &[HOME],
+    programs: &PROGRAMS,
+    private_id_prefixes: &[],
+    build: |profile| std::sync::Arc::new(Sessions::new(profile.clone())),
+};
+
 /// The MCP client name Copilot announces, and the variable that names the session in its MCP servers' environment.
 const CLIENT: &str = "copilot-cli";
 const SESSION_VAR: &str = "COPILOT_AGENT_SESSION_ID";
@@ -148,7 +159,7 @@ fn extension_dir(profile: &Profile) -> PathBuf {
 
 impl Harness for Sessions {
     fn id(&self) -> &'static str {
-        "copilot"
+        ADAPTER.id
     }
 
     fn registration(&self) -> &dyn Registration {

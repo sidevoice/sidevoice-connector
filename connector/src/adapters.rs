@@ -1,9 +1,5 @@
 #[cfg(feature = "testbench")]
 pub mod bench;
-pub mod claude;
-pub mod codex;
-pub mod copilot;
-pub mod cursor;
 mod harness;
 pub mod health;
 mod http;
@@ -13,12 +9,79 @@ mod transcript;
 mod watch;
 
 pub use harness::{
-    Agent, CallContext, Conversation, Harness, Inbound, Limit, Model, Registry, Sent, State, Status,
+    client_name, Adapter, Agent, CallContext, Conversation, Harness, Inbound, Limit, Model,
+    Registry, Sent, State, Status,
 };
 pub use http::{endpoint, post, Unregistered};
 
+use crate::profile::{AgentHome, Profile};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+
+/// Declares the adapters Sidevoice ships: each one's module, and its [`Adapter`] in [`ADAPTERS`].
+macro_rules! adapters {
+    ($($adapter:ident),* $(,)?) => {
+        $(pub mod $adapter;)*
+
+        /// The adapters Sidevoice ships, in the order the agent list shows them and a call is identified.
+        pub const ADAPTERS: &[&Adapter] = &[$(&$adapter::ADAPTER),*];
+    };
+}
+
+// The composition root: the one place outside each adapter's own module that names the adapters Sidevoice ships. A
+// Cursor started from another agent's terminal inherits that agent's environment: Cursor is asked first.
+adapters! {
+    cursor,
+    copilot,
+    claude,
+    codex,
+}
+
+/// The adapter of harness `id`, if Sidevoice ships one.
+pub fn adapter(id: &str) -> Option<&'static Adapter> {
+    ADAPTERS.iter().copied().find(|adapter| adapter.id == id)
+}
+
+/// How people see the agent of harness `id` named: its adapter's name, else the id itself.
+pub fn display_name(id: &str) -> &str {
+    adapter(id).map_or(id, |adapter| adapter.display_name)
+}
+
+impl Registry {
+    /// The harnesses Sidevoice ships ([`ADAPTERS`]), built for `profile`.
+    pub fn standard(profile: &Profile) -> Self {
+        Self::new(
+            ADAPTERS
+                .iter()
+                .map(|adapter| (adapter.build)(profile))
+                .collect(),
+        )
+    }
+
+    /// The directories the agents keep, named by environment variables: what the profile resolves for them. Known
+    /// before any profile, so before the harnesses are built.
+    pub fn homes() -> Vec<AgentHome> {
+        ADAPTERS
+            .iter()
+            .flat_map(|adapter| adapter.homes.iter().copied())
+            .collect()
+    }
+
+    /// A harness whose registration edits the agent's file, so it connects without its CLI: for tests.
+    #[cfg(test)]
+    pub fn without_cli() -> &'static str {
+        cursor::ADAPTER.id
+    }
+
+    /// Prefixes of conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
+    /// Known before any profile, so before the harnesses are built.
+    pub fn private_id_prefixes() -> Vec<&'static str> {
+        ADAPTERS
+            .iter()
+            .flat_map(|adapter| adapter.private_id_prefixes.iter().copied())
+            .collect()
+    }
+}
 
 pub(crate) const PULL_POSITION_FIELD: &str = "cursor";
 const PULL_PAGE_TARGET_BYTES: usize = 1 << 20;
@@ -75,33 +138,33 @@ pub(crate) fn prepare_pull_page(result: &mut Value, after: u64) -> Result<()> {
     Ok(())
 }
 
-/// The agents whose conversations Sidevoice joins.
-pub const SUPPORTED: &str =
-    "Claude Code, Codex (the CLI and the desktop app), Cursor and GitHub Copilot CLI";
+/// The agents whose conversations Sidevoice joins, by name: `A, B and C`.
+pub fn supported() -> String {
+    let names: Vec<&str> = ADAPTERS
+        .iter()
+        .map(|adapter| adapter.display_name)
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
 
 /// Why a call could not be tied to a conversation, naming the agent that made it (from its MCP client info), and
 /// which agents Sidevoice joins.
 pub fn unidentified(client: Option<&Value>) -> String {
-    let name = client
-        .and_then(|client| client.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let name = client.map(client_name).unwrap_or_default();
     let version = client
         .and_then(|client| client.get("version"))
         .and_then(Value::as_str)
         .filter(|version| !version.is_empty());
-    let agent = if name.contains("claude") {
-        Some("Claude Code")
-    } else if name.contains("copilot") {
-        Some("GitHub Copilot CLI")
-    } else if name.contains("codex") {
-        Some("Codex")
-    } else if client.is_some_and(cursor::is_cursor_client) {
-        Some("Cursor")
-    } else {
-        None
-    };
+    let agent = client.and_then(|client| {
+        ADAPTERS
+            .iter()
+            .find(|adapter| (adapter.is_client)(client))
+            .map(|adapter| adapter.display_name)
+    });
     let detected = match (agent, version) {
         (Some(agent), Some(version)) => {
             format!("{agent} {version} did not say which of its conversations is calling")
@@ -110,7 +173,10 @@ pub fn unidentified(client: Option<&Value>) -> String {
         (None, _) if !name.is_empty() => format!("{name} is not an agent Sidevoice joins"),
         (None, _) => "the agent did not say who it is".to_owned(),
     };
-    format!("Cannot tell which conversation this is: {detected}. Sidevoice joins conversations of {SUPPORTED}.")
+    format!(
+        "Cannot tell which conversation this is: {detected}. Sidevoice joins conversations of {}.",
+        supported()
+    )
 }
 
 /// The one pointer sentence every voice and note envelope ends with. A message after it begins a new envelope
@@ -469,7 +535,13 @@ mod tests {
         );
         assert!(unidentified(None).contains("the agent did not say who it is"));
         for text in [codex, other] {
-            assert!(text.ends_with("Sidevoice joins conversations of Claude Code, Codex (the CLI and the desktop app), Cursor and GitHub Copilot CLI."), "{text}");
+            assert!(
+                text.ends_with(&format!(
+                    "Sidevoice joins conversations of {}.",
+                    super::supported()
+                )),
+                "{text}"
+            );
             assert!(!text.contains("SIDEVOICE_"), "{text}");
         }
     }
