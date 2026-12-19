@@ -1,7 +1,7 @@
 //! Codex: a thread hosted by the shared local app-server daemon (`codex app-server daemon start`), the process every
 //! plain `codex` session runs on since 0.157 and the one the connector steers and queues into. The thread is made and
-//! given its first turn over the daemon's control socket, with the connector's own client of it
-//! (`adapters::codex::request`); no terminal is needed.
+//! given its first turn over the daemon's control socket, as any outside client of Codex's documented app-server
+//! protocol would (the small client below, not the connector's own); no terminal is needed.
 //! The model API is the mock's Responses endpoint, set as Codex's only provider in its private home.
 //!
 //! Unix only: Codex documents no daemon endpoint on Windows, so there the connector can only `codex queue` into a
@@ -12,15 +12,16 @@
 
 use super::driver::{self, World, MODEL};
 use super::support::{alive, kill, read_json};
-use serde_json::json;
-use sidevoice_connector::adapters::codex::{notify, request};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
 use sidevoice_connector::platform::foreign::{Foreign, Foreigners};
 use std::any::Any;
 use std::path::{Path, PathBuf};
+use tokio_tungstenite::tungstenite::Message;
 
 pub fn join(world: &World) -> (String, Box<dyn Any>) {
     let program = program();
-    let home = world.profile.root.join("codex");
+    let home = world.profile.agent_home("CODEX_HOME");
     std::fs::write(
         home.join("config.toml"),
         format!(
@@ -70,7 +71,9 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
                 .unwrap();
             let client = json!({"clientInfo":{"name":"sidevoice-roundtrip","version":"0"}});
             request(&mut ws, 1, "initialize", client).await.unwrap();
-            notify(&mut ws, "initialized").await.unwrap();
+            ws.send(Message::text(json!({"method":"initialized"}).to_string()))
+                .await
+                .unwrap();
             let started = request(
                 &mut ws,
                 2,
@@ -96,6 +99,35 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
         });
     // The driver waits for the connector to bind the thread and for its first turn to end.
     (thread, Box::new(daemon))
+}
+
+/// One JSON-RPC request of the app-server protocol and its result; the server's own notifications are skipped.
+async fn request<S>(ws: &mut S, id: u64, method: &str, params: Value) -> Result<Value, String>
+where
+    S: SinkExt<Message>
+        + StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+        + Unpin,
+{
+    let call = json!({"id":id,"method":method,"params":params}).to_string();
+    ws.send(Message::text(call))
+        .await
+        .map_err(|_| format!("{method}: send"))?;
+    while let Some(message) = ws.next().await {
+        let Message::Text(text) = message.map_err(|error| error.to_string())? else {
+            continue;
+        };
+        let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+            continue;
+        };
+        if frame.get("id") != Some(&json!(id)) || frame.get("method").is_some() {
+            continue;
+        }
+        return match frame.get("error") {
+            Some(error) => Err(format!("{method}: {error}")),
+            None => Ok(frame["result"].clone()),
+        };
+    }
+    Err(format!("{method}: the daemon closed the connection"))
 }
 
 fn program() -> PathBuf {

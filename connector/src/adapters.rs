@@ -32,9 +32,10 @@ macro_rules! adapters {
 // the order the agent list shows them.
 adapters! {
     cursor,
-    pi,
     claude,
     codex,
+    openclaw,
+    pi,
 }
 
 /// The adapter of harness `id`, if Sidevoice ships one.
