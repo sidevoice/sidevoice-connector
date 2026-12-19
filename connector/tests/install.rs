@@ -176,7 +176,7 @@ fn install_runs_the_pair_connects_no_agent_and_uninstall_leaves_only_the_locks()
     // Cursor (its CLI is installed) is found and left without Sidevoice, with the command that
     // connects it; connected with it, it runs the installation's command. Windows reads the login PATH from the
     // registry, so a stand-in shell cannot put Cursor's CLI on it: nothing of Cursor is checked there.
-    let cursor = profile.root.join("cursor/config/mcp.json");
+    let cursor = profile.agent_home("CURSOR_CONFIG_DIR").join("mcp.json");
     if cfg!(unix) {
         assert_eq!(
             installed["agents"]["cursor"]["outcome"], "not-connected",

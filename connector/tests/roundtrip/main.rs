@@ -23,3 +23,4 @@ mod codex;
 mod copilot;
 mod driver;
 mod mock;
+mod openclaw;
