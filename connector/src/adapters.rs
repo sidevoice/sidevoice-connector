@@ -569,6 +569,7 @@ mod tests {
                     meta: &json!({}),
                     client: &client,
                     client_capabilities: &capabilities,
+                    ..Default::default()
                 })
                 .unwrap()
                 .map(|conversation| conversation.harness)
