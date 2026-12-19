@@ -4,7 +4,7 @@
 //!
 //! `SIDEVOICE_TEST_CLAUDE_BIN`: the `claude` program (default: on `PATH`, where npm's `.cmd` shim counts on Windows).
 
-use super::driver::{World, MODEL};
+use super::driver::{self, World, MODEL};
 use super::support::Process;
 use serde_json::{json, Value};
 use std::any::Any;
@@ -79,4 +79,10 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
             return (thread, Box::new((stdin, process)));
         }
     }
+}
+
+#[test]
+#[ignore = "needs the pinned core and a Claude Code CLI: see the header of main.rs"]
+fn claude_code() {
+    driver::run("claude", join);
 }
