@@ -22,7 +22,7 @@ mod claude;
 mod codex;
 mod copilot;
 mod driver;
-mod hermes;
 mod grok;
+mod hermes;
 mod mock;
 mod openclaw;
