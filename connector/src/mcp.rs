@@ -468,13 +468,14 @@ impl Facade {
     /// Joins this server's conversation again by itself when it joined before and was not closed or left since (see
     /// `rejoin`): the register call of a replay, which the daemon refuses for a conversation the person or the agent
     /// closed. Only the conversation this server's own call identifies; nothing is launched. `meta` is the current
-    /// call's, empty at `initialize`. Settles once the conversation was identified (or a call could not name one).
+    /// call's and `tool` its tool, empty and none at `initialize`. Settles once the conversation was identified (or a call
+    /// could not name one).
     async fn rejoin_by_itself(
         &self,
         meta: &Value,
         client: &Value,
         client_caps: &Value,
-        call: bool,
+        tool: Option<&str>,
     ) {
         if self.rejoin_settled.load(Ordering::Acquire) || self.several_chats() {
             return;
@@ -485,9 +486,10 @@ impl Facade {
             meta,
             client,
             client_capabilities: client_caps,
+            tool,
         };
         let identified = self.registry.identify(&context).ok().flatten();
-        if identified.is_some() || call {
+        if identified.is_some() || tool.is_some() {
             self.rejoin_settled.store(true, Ordering::Release);
         }
         let Some(conversation) = identified else {
@@ -643,6 +645,29 @@ impl Facade {
         client: Value,
         client_caps: Value,
     ) -> Result<Value> {
+        // Several chats share this server and the call names none: the call itself may still tell which chat it is
+        // (`Harness::identify` on this tool call). That chat is the call's, joined or not; a call that says it is a
+        // chat but not which one fails with that error rather than falling to another chat.
+        let mut args = args;
+        if self.several_chats()
+            && !matches!(name, "voice_connect" | "voice_pair_device")
+            && args
+                .get("conversation")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            let env = |name: &str| std::env::var(name).ok();
+            let call = CallContext {
+                env: &env,
+                meta: &meta,
+                client: &client,
+                client_capabilities: &client_caps,
+                tool: Some(name),
+            };
+            if let Some(conversation) = self.registry.identify(&call)? {
+                args["conversation"] = json!(conversation.id);
+            }
+        }
         match name {
             "voice_connect" => {
                 let env = |name: &str| std::env::var(name).ok();
@@ -651,6 +676,7 @@ impl Facade {
                     meta: &meta,
                     client: &client,
                     client_capabilities: &client_caps,
+                    tool: Some(name),
                 };
                 let conversation = self
                     .registry
@@ -1102,6 +1128,7 @@ impl Facade {
                             meta: &meta,
                             client: &client,
                             client_capabilities: &client_caps,
+                            tool: Some(name),
                         };
                         self.registry.identify(&call).ok().flatten()
                     }
@@ -1267,7 +1294,7 @@ impl ServerHandler for Facade {
                 crate::rejoin::MAX_AGE,
             );
             facade
-                .rejoin_by_itself(&json!({}), &client, &caps, false)
+                .rejoin_by_itself(&json!({}), &client, &caps, None)
                 .await;
         });
         self.negotiate_initialize(&request)
@@ -1300,7 +1327,7 @@ impl ServerHandler for Facade {
             .client_capabilities()
             .and_then(|value| serde_json::to_value(value).ok())
             .unwrap_or_else(|| json!({}));
-        self.rejoin_by_itself(&meta, &client, &client_caps, true)
+        self.rejoin_by_itself(&meta, &client, &client_caps, Some(&request.name))
             .await;
         let result = self
             .invoke(&request.name, args, meta, client, client_caps)
