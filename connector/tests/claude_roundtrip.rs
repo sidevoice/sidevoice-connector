@@ -146,7 +146,7 @@ struct Session {
 
 impl Session {
     fn start(profile: &Profile, model: &str) -> Self {
-        let config = profile.root.join("claude");
+        let config = profile.agent_home("CLAUDE_CONFIG_DIR");
         let login = login();
         let credentials = config.join(".credentials.json");
         if let Login::Copy(source) = &login {
