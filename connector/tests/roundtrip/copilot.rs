@@ -8,7 +8,7 @@
 //! `SIDEVOICE_TEST_COPILOT`: the `copilot` program (default: on `PATH`).
 #![cfg(unix)]
 
-use super::driver::{World, MODEL};
+use super::driver::{self, World, MODEL};
 use super::support::{until, Process};
 use serde_json::{json, Value};
 use std::any::Any;
@@ -90,4 +90,10 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
             .map(|dir| dir.file_name().to_string_lossy().into_owned())
     });
     (id, Box::new((input, process)))
+}
+
+#[test]
+#[ignore = "needs the pinned core and a Copilot CLI: see the header of main.rs"]
+fn copilot() {
+    driver::run_queued("copilot", join);
 }
