@@ -288,9 +288,10 @@ impl Session {
     }
 
     /// Whether messages can get into the session: its permissions, then whether its inbox can be found and is one
-    /// this OS can open (native Windows documents a named pipe and nothing else).
-    pub fn inbound(&self) -> Inbound {
-        if let Inbound::Blocked(limit) = self.permissions() {
+    /// this OS can open (native Windows documents a named pipe and nothing else). `mode` is the permission mode the
+    /// session's transcript last recorded, if any.
+    pub fn inbound(&self, mode: Option<&str>) -> Inbound {
+        if let Inbound::Blocked(limit) = self.permissions(mode) {
             return Inbound::Blocked(limit);
         }
         match self.inbox() {
@@ -306,8 +307,10 @@ impl Session {
 
     /// Whether Claude Code lets messages from other processes into the session: a session that bypasses permission
     /// prompts holds them for the user unless its settings accept them, and `crossSessionInbound: "refuse"` refuses
-    /// them. Read from the session's launch flags and the user's settings.
-    fn permissions(&self) -> Inbound {
+    /// them. The mode is the one the transcript last recorded (`recorded`: it follows a change made during the
+    /// session, as the desktop app's picker makes), else the launch flag, else the user's default; `crossSessionInbound`
+    /// is read from the launch flags and the user's settings.
+    fn permissions(&self, recorded: Option<&str>) -> Inbound {
         let settings = self
             .home
             .as_ref()
@@ -316,7 +319,9 @@ impl Session {
         let args = launch_args(self.record().and_then(|record| record.pid));
         let user = read_json(&settings).unwrap_or_else(|| json!({}));
         let flagged = settings_from_flags(&args).unwrap_or_else(|| json!({}));
-        let mode = flag(&args, "--permission-mode")
+        let mode = recorded
+            .map(str::to_owned)
+            .or_else(|| flag(&args, "--permission-mode"))
             .or_else(|| {
                 user.pointer("/permissions/defaultMode")
                     .and_then(Value::as_str)
@@ -629,9 +634,43 @@ mod tests {
         let nowhere = session(Some(me), &scratch.path().join("elsewhere"));
         assert!(matches!(nowhere.inbox(), Err(Limit::Unreachable(_))));
         assert!(matches!(
-            nowhere.inbound(),
+            nowhere.inbound(None),
             Inbound::Blocked(Limit::Unreachable(_))
         ));
+    }
+
+    /// The permission mode is the one the transcript last recorded, which follows a change made during the session,
+    /// before the user's default: a session switched to bypassing prompts holds messages, one switched back takes them.
+    #[test]
+    fn the_recorded_permission_mode_comes_before_the_default() {
+        let scratch = crate::test_support::temp_dir("claude-permissions");
+        let home = scratch.path().join("claude-home");
+        fs::create_dir_all(&home).unwrap();
+        let session = |default: &str| {
+            fs::write(
+                home.join("settings.json"),
+                json!({"permissions":{"defaultMode":default}}).to_string(),
+            )
+            .unwrap();
+            Session::of(&Conversation {
+                harness: "claude".into(),
+                id: "s".into(),
+                agent: crate::adapters::Agent {
+                    pid: None,
+                    home: Some(home.clone()),
+                },
+            })
+        };
+        let held = |inbound: Inbound| {
+            matches!(
+                inbound,
+                Inbound::Blocked(Limit::InboundBlockedByPermissions { .. })
+            )
+        };
+        assert!(held(session("default").permissions(Some("bypassPermissions"))));
+        assert!(!held(session("bypassPermissions").permissions(Some("default"))));
+        assert!(held(session("bypassPermissions").permissions(None)));
+        assert!(!held(session("default").permissions(None)));
     }
 
     /// A Unix socket takes no token; native Windows takes none without one, so a missing key file is no way in.

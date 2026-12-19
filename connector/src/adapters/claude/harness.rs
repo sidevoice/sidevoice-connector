@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::time::Duration;
 
@@ -28,18 +28,22 @@ fn now_ms() -> u64 {
         .map_or(1, |d| d.as_millis() as u64)
 }
 
-/// When the last entry of a session's open turn was written, in epoch milliseconds; 0 when none is open.
+/// What the session's transcript says: when the last entry of its open turn was written, in epoch milliseconds (0 when
+/// none is open), and the permission mode its latest prompt ran in.
 #[derive(Default)]
-pub struct OpenTurn(AtomicU64);
+pub struct Followed {
+    open_turn: AtomicU64,
+    mode: Mutex<Option<String>>,
+}
 
 /// Claude Code's sessions, as the connector follows them.
 #[derive(Default)]
 pub struct Sessions {
-    watches: Watches<OpenTurn>,
+    watches: Watches<Followed>,
 }
 
 impl Sessions {
-    fn watch(&self, conversation: &Conversation) -> Arc<Watch<OpenTurn>> {
+    fn watch(&self, conversation: &Conversation) -> Arc<Watch<Followed>> {
         let session = Session::of(conversation);
         self.watches.get(&conversation.id, |watch| {
             if let Some(engine) = session.engine() {
@@ -89,7 +93,8 @@ impl Harness for Sessions {
         Box::pin(async move {
             // Asked afresh each time: a session whose settings were fixed takes messages at once.
             let watch = self.watch(conversation);
-            watch.set_inbound(Session::of(conversation).inbound());
+            let mode = watch.extra.mode.lock().ok().and_then(|mode| mode.clone());
+            watch.set_inbound(Session::of(conversation).inbound(mode.as_deref()));
             watch.state()
         })
     }
@@ -109,7 +114,7 @@ impl Harness for Sessions {
 /// Working state: the session record says busy, or the transcript holds a turn open (a message in, no final answer
 /// yet) and was written to lately. The record alone reads idle between a message arriving and the turn starting, and
 /// between tool calls. Working at once, idle once it has held for [`IDLE_DEBOUNCE`].
-fn follow(watch: Arc<Watch<OpenTurn>>, session: Session) {
+fn follow(watch: Arc<Watch<Followed>>, session: Session) {
     tokio::spawn(async move {
         let mut idle_since = Instant::now();
         let mut followed: Option<String> = None;
@@ -129,7 +134,7 @@ fn follow(watch: Arc<Watch<OpenTurn>>, session: Session) {
                 );
                 followed = Some(current);
             }
-            let open = watch.extra.0.load(Ordering::Relaxed);
+            let open = watch.extra.open_turn.load(Ordering::Relaxed);
             let working = session.working() == Some(true)
                 || (open > 0 && now_ms().saturating_sub(open) < OPEN_TURN_MS);
             if working {
@@ -139,6 +144,17 @@ fn follow(watch: Arc<Watch<OpenTurn>>, session: Session) {
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
     });
+}
+
+/// The permission mode a prompt of the session ran in: Claude Code records it on each of its own `user` entries, so a
+/// mode changed during the session (the desktop app's picker, Shift+Tab) is the latest one.
+fn permission_mode(item: &Value) -> Option<&str> {
+    if item.get("isSidechain") == Some(&json!(true)) || item.get("type")? != "user" {
+        return None;
+    }
+    item.get("permissionMode")
+        .and_then(Value::as_str)
+        .filter(|mode| !mode.is_empty())
 }
 
 /// What a transcript entry says of the turn: `Some(true)` a turn is open, `Some(false)` it ended.
@@ -169,7 +185,7 @@ fn turn_signal(item: &Value) -> Option<bool> {
 struct Reader {
     session: Session,
     followed: String,
-    watch: Arc<Watch<OpenTurn>>,
+    watch: Arc<Watch<Followed>>,
 }
 
 impl TranscriptReader for Reader {
@@ -186,9 +202,14 @@ impl TranscriptReader for Reader {
     fn item(&mut self, item: &Value) -> Vec<Observed> {
         let mut observed = Vec::new();
         match turn_signal(item) {
-            Some(true) => self.watch.extra.0.store(now_ms(), Ordering::Relaxed),
-            Some(false) => self.watch.extra.0.store(0, Ordering::Relaxed),
+            Some(true) => self.watch.extra.open_turn.store(now_ms(), Ordering::Relaxed),
+            Some(false) => self.watch.extra.open_turn.store(0, Ordering::Relaxed),
             None => {}
+        }
+        if let Some(mode) = permission_mode(item) {
+            if let Ok(mut recorded) = self.watch.extra.mode.lock() {
+                *recorded = Some(mode.to_owned());
+            }
         }
         if assistant_model(item).is_some() {
             let launch = self.session.engine().unwrap_or_else(|| json!({}));
@@ -209,6 +230,19 @@ impl TranscriptReader for Reader {
 
 #[cfg(test)]
 mod tests {
+    /// The permission mode is read from the session's own prompts, not from a subagent's or another entry.
+    #[test]
+    fn the_permission_mode_is_the_one_a_prompt_recorded() {
+        use serde_json::json;
+        let prompt = json!({"type":"user","permissionMode":"bypassPermissions"});
+        assert_eq!(super::permission_mode(&prompt), Some("bypassPermissions"));
+        let sidechain = json!({"type":"user","isSidechain":true,"permissionMode":"plan"});
+        assert_eq!(super::permission_mode(&sidechain), None);
+        let other = json!({"type":"assistant","permissionMode":"plan"});
+        assert_eq!(super::permission_mode(&other), None);
+        assert_eq!(super::permission_mode(&json!({"type":"user"})), None);
+    }
+
     use super::turn_signal;
     use serde_json::json;
 

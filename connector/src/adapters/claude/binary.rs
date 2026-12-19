@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// The candidates, in the order they are tried: the native installer's (`~/.local/bin/claude`), the older local
-/// install (`~/.claude/local/claude`), then the copy the Claude desktop app bundles.
+/// install (`~/.claude/local/claude`), then the copy the Claude desktop app downloads for its Code tab (Windows, then
+/// macOS: a machine with only the app has no other).
 pub(super) fn fallbacks(roots: &Roots) -> Vec<PathBuf> {
     let exe = target::exe_name("claude");
     let home = |relative: &str| roots.home.join(relative).join(&exe);
@@ -23,8 +24,27 @@ pub(super) fn fallbacks(roots: &Roots) -> Vec<PathBuf> {
         );
         found.extend(desktop_bundles(&roots, &exe));
     }
+    found.extend(mac_app_copies(
+        &roots.home.join("Library/Application Support/Claude"),
+    ));
     found
 }
+
+/// The program inside the macOS app bundle the Claude desktop app keeps each Claude Code build in.
+const MAC_PROGRAM: &str = "claude.app/Contents/MacOS/claude";
+
+/// The Claude desktop app's copies of Claude Code on macOS, below its data folder (`~/Library/Application
+/// Support/Claude`): every `claude-code/<version>/<hash>/claude.app` build, best first as on Windows, then the two
+/// fixed-path copies (`claude-code-fixed/a`, `b`) the app may run instead.
+fn mac_app_copies(data: &Path) -> Vec<PathBuf> {
+    let mut found = desktop_bundles(&[data.join("claude-code")], MAC_PROGRAM);
+    found.extend(["a", "b"].map(|slot| data.join("claude-code-fixed").join(slot).join(MAC_PROGRAM)));
+    found
+}
+
+/// The app's package families, lowercased up to their publisher hash: `Claude_<hash>` and the newer
+/// `AnthropicPBC.Claude_<hash>`.
+const PACKAGE_FAMILIES: [&str; 2] = ["claude_", "anthropicpbc.claude_"];
 
 /// The directories holding the desktop app's `<version>\<hash>\claude.exe` builds, from the two places the app has
 /// kept them: the MSIX package, `<packages>\Claude_*\LocalCache\Roaming\Claude\claude-code` (older), and the
@@ -35,9 +55,10 @@ fn version_roots(packages: Option<PathBuf>, programs: Option<PathBuf>) -> Vec<Pa
             .into_iter()
             .filter(|path| {
                 path.file_name().is_some_and(|name| {
-                    name.to_string_lossy()
-                        .to_ascii_lowercase()
-                        .starts_with("claude_")
+                    let name = name.to_string_lossy().to_ascii_lowercase();
+                    PACKAGE_FAMILIES
+                        .iter()
+                        .any(|family| name.starts_with(family))
                 })
             })
             .collect()
@@ -200,13 +221,64 @@ mod tests {
             program_files: None,
         };
         let exe = target::exe_name("claude");
+        let fixed = roots
+            .home
+            .join("Library/Application Support/Claude/claude-code-fixed");
         assert_eq!(
             fallbacks(&roots),
             vec![
                 roots.home.join(".local/bin").join(&exe),
                 roots.home.join(".claude/local").join(&exe),
+                fixed.join("a").join(MAC_PROGRAM),
+                fixed.join("b").join(MAC_PROGRAM),
             ]
         );
+    }
+
+    /// On a Mac with only the desktop app, Claude Code is the app's own copy: the highest version's newest build
+    /// inside its `claude.app`, after the native installs and before the fixed-path copies.
+    #[test]
+    fn the_mac_app_copy_is_found_in_its_data_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            home: dir.path().join("home"),
+            local_app_data: None,
+            program_files: None,
+        };
+        let data = roots.home.join("Library/Application Support/Claude");
+        let build = |version: &str, hash: &str| {
+            data.join("claude-code")
+                .join(version)
+                .join(hash)
+                .join(MAC_PROGRAM)
+        };
+        program(&build("2.1.300", "aa46899d581d"), 9);
+        let current = build("2.1.353", "ce4bd1b8307b");
+        program(&current, 0);
+        // A version folder's marker file and a download in progress are not builds.
+        fs::write(data.join("claude-code/2.1.353/.verified"), "").unwrap();
+        fs::create_dir_all(data.join("claude-code/2.1.400/partial")).unwrap();
+        let found = fallbacks(&roots);
+        assert_eq!(found[2], current);
+        assert_eq!(found[3], build("2.1.300", "aa46899d581d"));
+        assert_eq!(found.len(), 6, "two native installs, two builds, two fixed copies");
+    }
+
+    /// The newer package family, `AnthropicPBC.Claude_*`, is searched in both places as the older one is.
+    #[test]
+    fn the_anthropic_package_family_is_searched_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = target::exe_name("claude");
+        let packages = dir.path().join("Packages");
+        let store = bundle(&packages, "AnthropicPBC.Claude_fnn82j28hfe8t", "2.1.353", "s");
+        program(&store, 0);
+        let data = dir
+            .path()
+            .join("Claude-Data/anthropicpbc.claude_fnn82j28hfe8t/claude-code/2.1.354/d")
+            .join(&exe);
+        program(&data, 0);
+        let roots = version_roots(Some(packages), Some(dir.path().to_path_buf()));
+        assert_eq!(desktop_bundles(&roots, &exe), vec![data, store]);
     }
 }
 
