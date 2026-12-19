@@ -113,7 +113,7 @@ impl Failure {
     }
 }
 
-type Socket = tokio_tungstenite::WebSocketStream<ForeignStream>;
+pub type Socket = tokio_tungstenite::WebSocketStream<ForeignStream>;
 
 /// Steers the active turn of `thread` with `text`, naming the message `message_id` (Codex's `clientUserMessageId`,
 /// so a redelivery is the same message). Returns the id of the turn that took it.
@@ -168,14 +168,19 @@ fn active_turn(turns: &Value) -> Option<&str> {
         .flatten()
 }
 
-async fn notify(ws: &mut Socket, method: &str) -> Result<()> {
+pub async fn notify(ws: &mut Socket, method: &str) -> Result<()> {
     ws.send(Message::text(json!({"method":method}).to_string()))
         .await?;
     Ok(())
 }
 
 /// One request and its answer; notifications and requests the server sends meanwhile are not ours.
-async fn request(ws: &mut Socket, id: u64, method: &'static str, params: Value) -> Result<Value> {
+pub async fn request(
+    ws: &mut Socket,
+    id: u64,
+    method: &'static str,
+    params: Value,
+) -> Result<Value> {
     ws.send(Message::text(
         json!({"id":id,"method":method,"params":params}).to_string(),
     ))
