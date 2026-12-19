@@ -20,7 +20,9 @@ mod support;
 
 mod claude;
 mod codex;
+mod copilot;
 mod driver;
 mod hermes;
+mod grok;
 mod mock;
 mod openclaw;
