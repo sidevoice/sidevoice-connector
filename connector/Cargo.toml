@@ -94,6 +94,8 @@ tempfile = "3"
 # This crate with `test-support`, for the unit and the integration tests (tests/).
 sidevoice-connector = { path = ".", features = ["test-support"] }
 ctor = "1"
+# The round-trip suite (tests/roundtrip): a conversation id in a query string. Already in the lock.
+percent-encoding = "2"
 
 # Unix: the effective uid (src/platform/service/macos: the launchd domain) and the mode of a directory of ours left open
 # (src/platform/owner_only/unix.rs: `fchmod`), with no `unsafe` of ours.
