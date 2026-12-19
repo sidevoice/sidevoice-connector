@@ -2,7 +2,7 @@
 //! session is made and given its first turn over the gateway's API, with the connector's own client of it
 //! (`adapters::hermes::Gateway`); no terminal is needed.
 //! The model API is the mock's chat completions endpoint, set as Hermes's only provider in its private home.
-//! Hermes shows MCP tools to the model only through its tool search unless that is turned off, as it is here.
+//! Hermes's own Tool Search (its default) hides the MCP tools behind a `tool_call` bridge; the mock calls them there.
 //!
 //! Unix only: the gateway's Windows endpoint (a named pipe) is not covered.
 //!
@@ -31,7 +31,7 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
     std::fs::write(
         home.join("config.yaml"),
         format!(
-            "model:\n  provider: custom\n  default: {MODEL}\n  base_url: {}/v1\n  api_key: mock\ntools:\n  tool_search:\n    enabled: false\ntelemetry:\n  shared_metrics:\n    enabled: false\n    send: false\n    offer_version: 2\n",
+            "model:\n  provider: custom\n  default: {MODEL}\n  base_url: {}/v1\n  api_key: mock\ntelemetry:\n  shared_metrics:\n    enabled: false\n    send: false\n    offer_version: 2\n",
             world.mock.url
         ),
     )

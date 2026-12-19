@@ -8,9 +8,9 @@
 //! queued when Hermes cannot steer yet. State is `session.list`.
 //!
 //! Hermes names no session to the MCP server it starts (one server serves every session of the daemon), so the
-//! session is the one whose `voice_connect` call is in flight: the gateway's `tool.start` event, which is only seen by
-//! a client attached before the call, is also recorded in Hermes's `state.db`, read here after it. The same database
-//! tells which messages the session has, since the API's own history shows a turn only when it ends.
+//! session is the one whose `voice_connect` call is in flight: the gateway keeps a replay buffer of each session's
+//! events (`session.events.since`, which a client attaching after the call can read), holding the call's `tool.start`
+//! until its `tool.complete`. The same buffer tells which messages the session has taken in (`session.info` pending).
 //!
 //! Registration is the `sidevoice` entry under `mcp_servers` in `config.yaml`, written as one line of flow mapping so a
 //! comment-keeping text edit finds and replaces it (`hermes mcp add` asks questions).
@@ -24,7 +24,6 @@ use super::registration::{
     installed, no_fallbacks, read_profile_file, AgentError, AgentHost, Launch, Manual, Programs,
     Registered, Registration, RegistrationState,
 };
-use super::transcript::voice_headers;
 use crate::log_safe::IdHash;
 use crate::platform::foreign::{Foreign, Foreigners};
 use crate::platform::fs::{Files, Fs};
@@ -91,19 +90,35 @@ pub fn is_client(client: &Value) -> bool {
 /// Hermes, as Sidevoice is installed in it (its [`Registration`]).
 pub struct Hermes;
 
-/// Hermes's sessions, as the connector reaches them.
+/// Hermes's sessions, as the connector reaches them. One gateway connection per Hermes home is kept between calls
+/// (the state is polled twice a second per conversation), and made again when it fails.
 pub struct Sessions {
     profile: Profile,
+    gateways: tokio::sync::Mutex<BTreeMap<PathBuf, Gateway>>,
 }
 
 impl Sessions {
     pub fn new(profile: Profile) -> Self {
-        Self { profile }
+        Self {
+            profile,
+            gateways: Default::default(),
+        }
     }
 
     fn home(&self, conversation: &Conversation) -> PathBuf {
         (conversation.agent.home.clone())
             .unwrap_or_else(|| self.profile.agent_home(HOME.var).to_owned())
+    }
+
+    /// The connection to `home`'s gateway, made when there is none or the last one failed.
+    async fn gateway(&self, home: &Path) -> Result<tokio::sync::MappedMutexGuard<'_, Gateway>> {
+        let mut gateways = self.gateways.lock().await;
+        if gateways.get(home).is_none_or(|gateway| gateway.failed) {
+            gateways.insert(home.to_owned(), Gateway::connect(home).await?);
+        }
+        Ok(tokio::sync::MutexGuard::map(gateways, |gateways| {
+            gateways.get_mut(home).expect("just connected")
+        }))
     }
 }
 
@@ -115,19 +130,15 @@ pub struct Gateway {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
     id: u64,
+    /// A request failed: the connection is not trusted again.
+    failed: bool,
 }
 
 impl Gateway {
     /// Connects to the gateway of the Hermes home `home`: control socket, ticket, WebSocket.
     pub async fn connect(home: &Path) -> Result<Self> {
         tokio::time::timeout(TIMEOUT, async {
-            let route = control_route(home);
-            let resolved = control(
-                &route,
-                "resolve-profile",
-                json!({"home":home.to_string_lossy()}),
-            )
-            .await?;
+            let (route, resolved) = resolve(home).await?;
             let endpoint = &resolved["endpoint"];
             if resolved["attachable"] != true {
                 bail!("the Hermes gateway is not ready");
@@ -136,7 +147,7 @@ impl Gateway {
             let ticket = control(
                 &route,
                 "session-ticket",
-                json!({"profile_id":text("profile_id")?,"instance_id":text("instance_id")?,"purpose":"interactive"}),
+                json!({"profile_id":text("profile_id")?,"instance_id":text("instance_id")?,"purpose":"interactive","restart_wait":"refuse"}),
             )
             .await?;
             let mut request = text("ws_url")?.into_client_request()?;
@@ -151,7 +162,11 @@ impl Gateway {
                 .parse()?,
             );
             let (socket, _) = tokio_tungstenite::connect_async(request).await?;
-            Ok(Self { socket, id: 0 })
+            Ok(Self {
+                socket,
+                id: 0,
+                failed: false,
+            })
         })
         .await
         .context("the Hermes gateway did not answer")?
@@ -160,6 +175,12 @@ impl Gateway {
     /// One request and its answer; the events and requests the gateway sends meanwhile are not ours. Only the error's
     /// code is kept: its text may quote the message.
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        let result = self.request(method, params).await;
+        self.failed |= result.is_err();
+        result
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         self.id += 1;
         let frame = json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params});
         tokio::time::timeout(TIMEOUT, async {
@@ -190,9 +211,107 @@ impl Gateway {
         let list = self.call("session.list", json!({})).await?;
         Ok(list["sessions"].as_array().cloned().unwrap_or_default())
     }
+
+    /// What the gateway still holds of a session's events (its replay buffer), oldest first, and the buffer's epoch.
+    /// The replay is empty for a client that does not name the epoch, which an answer gives: `known` is one already had.
+    async fn events(&mut self, session: &str, known: Option<Value>) -> Result<(Value, Vec<Value>)> {
+        let since =
+            |epoch: &Value| json!({"session_id":session,"last_sequence":0,"replay_epoch":epoch});
+        let epoch = match known {
+            Some(epoch) => epoch,
+            None => self
+                .call("session.events.since", since(&Value::Null))
+                .await?["replay_epoch"]
+                .clone(),
+        };
+        let replay = self.call("session.events.since", since(&epoch)).await?;
+        let events = replay["events"].as_array().cloned().unwrap_or_default();
+        Ok((epoch, events))
+    }
+
+    /// The session whose `voice_connect` call is in flight.
+    async fn joining(&mut self) -> Result<String> {
+        let (mut epoch, mut joining) = (None, Vec::new());
+        for row in self.sessions().await? {
+            let Some(session) = row["session_id"].as_str() else {
+                continue;
+            };
+            if let Ok((known, events)) = self.events(session, epoch.clone()).await {
+                epoch = Some(known);
+                if call_in_flight(&events) {
+                    joining.push(session.to_owned());
+                }
+            }
+        }
+        match (joining.pop(), joining.is_empty()) {
+            (Some(session), true) => Ok(session),
+            (None, _) => bail!("Hermes has not shown which session is joining"),
+            _ => bail!("several Hermes sessions are joining at once: try again"),
+        }
+    }
 }
 
-/// Where the gateway's control endpoint is: `gateway.sock`, or the file `gateway.sock.path` names when the socket's
+/// Whether a `voice_connect` call started and was not answered. Hermes announces the call under its own name, or,
+/// behind its Tool Search (the default), as the entries of a `tool_call`.
+fn call_in_flight(events: &[Value]) -> bool {
+    let mut open = Vec::new();
+    for event in events {
+        let payload = &event["payload"];
+        match event["type"].as_str() {
+            Some("tool.start")
+                if payload["name"] == JOIN_TOOL
+                    || (payload["args"]["calls"].as_array()).is_some_and(|calls| {
+                        calls.iter().any(|call| call["name"] == JOIN_TOOL)
+                    }) =>
+            {
+                open.push(&payload["tool_id"]);
+            }
+            Some("tool.complete") => open.retain(|id| **id != payload["tool_id"]),
+            _ => {}
+        }
+    }
+    !open.is_empty()
+}
+
+/// Which of `ids` the session took in: each one was admitted (`pending` in its `session.info` events), and is not
+/// waiting for a turn any more (one handed to the running turn counts: it is `started`).
+fn taken(events: &[Value], ids: &[String]) -> Vec<String> {
+    let pending = |event: &Value| {
+        event["payload"]["pending"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let infos: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "session.info")
+        .collect();
+    let last = infos.last().map(|info| pending(info)).unwrap_or_default();
+    ids.iter()
+        .filter(|id| {
+            let admitted = |p: &Value| p["input_id"] == id.as_str();
+            infos.iter().any(|info| pending(info).iter().any(admitted))
+                && !last.iter().any(|p| admitted(p) && p["status"] == "queued")
+        })
+        .cloned()
+        .collect()
+}
+
+/// The control endpoints to ask for `home`'s gateway: its own, then (for a named profile, `<root>/profiles/<name>`)
+/// its root's, whose gateway serves the profiles under it.
+fn control_homes(home: &Path) -> Vec<PathBuf> {
+    let mut homes = vec![home.to_owned()];
+    if let (Some(name), Some(profiles)) = (home.file_name(), home.parent()) {
+        if profiles.file_name().is_some_and(|dir| dir == "profiles")
+            && !name.to_string_lossy().starts_with('.')
+        {
+            homes.extend(profiles.parent().map(Path::to_owned));
+        }
+    }
+    homes
+}
+
+/// Where a home's control endpoint is: `gateway.sock`, or the file `gateway.sock.path` names when the socket's
 /// own path was too long for a socket; on Windows the pipe named by the home.
 fn control_route(home: &Path) -> PathBuf {
     #[cfg(windows)]
@@ -212,6 +331,25 @@ fn control_route(home: &Path) -> PathBuf {
     }
 }
 
+/// The endpoint that answers for `home`, and its answer.
+async fn resolve(home: &Path) -> Result<(PathBuf, Value)> {
+    let mut last = anyhow::anyhow!("the Hermes gateway is not running");
+    for candidate in control_homes(home) {
+        let route = control_route(&candidate);
+        match control(
+            &route,
+            "resolve-profile",
+            json!({"home":home.to_string_lossy()}),
+        )
+        .await
+        {
+            Ok(resolved) => return Ok((route, resolved)),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
 /// One request to the control endpoint, which answers one line and closes.
 async fn control(route: &Path, verb: &str, params: Value) -> Result<Value> {
     let mut stream = Foreigners::connect(route).await?;
@@ -224,56 +362,6 @@ async fn control(route: &Path, verb: &str, params: Value) -> Result<Value> {
         bail!("the Hermes gateway refused {verb}");
     }
     Ok(reply["result"].clone())
-}
-
-// ---- Hermes's database ----
-
-/// Hermes's database, opened to read: it keeps it live in WAL mode.
-fn database(home: &Path) -> Result<rusqlite::Connection> {
-    let connection = rusqlite::Connection::open_with_flags(
-        home.join("state.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    connection.busy_timeout(Duration::from_millis(500))?;
-    Ok(connection)
-}
-
-/// The session whose `voice_connect` call is in flight: an assistant row of the last thousand holds the call, and no
-/// tool row answers it.
-fn calling(home: &Path) -> Result<String> {
-    let mut sessions: Vec<String> = database(home)?
-        .prepare(
-            "SELECT DISTINCT m.session_id FROM messages m, json_each(m.tool_calls) c
-             WHERE m.role = 'assistant' AND json_valid(m.tool_calls)
-               AND m.id > (SELECT max(id) - 1000 FROM messages)
-               AND json_extract(c.value, '$.function.name') = ?1
-               AND NOT EXISTS (SELECT 1 FROM messages t WHERE t.session_id = m.session_id
-                               AND t.role = 'tool' AND t.tool_call_id = json_extract(c.value, '$.id'))",
-        )?
-        .query_map([JOIN_TOOL], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    match (sessions.pop(), sessions.is_empty()) {
-        (Some(session), true) => Ok(session),
-        (None, _) => bail!("Hermes has not recorded which session is joining"),
-        _ => bail!("several Hermes sessions are joining at once: try again"),
-    }
-}
-
-/// Which of `ids` the session has: user rows carry the envelopes as they were sent.
-fn seen(home: &Path, session: &str, ids: &[String]) -> Result<Vec<String>> {
-    let database = database(home)?;
-    let mut rows = database.prepare(
-        "SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' AND instr(content, '[sidevoice ') > 0",
-    )?;
-    let texts: Vec<String> = rows
-        .query_map([session], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    let headers: Vec<Value> = texts.iter().flat_map(|text| voice_headers(text)).collect();
-    Ok(ids
-        .iter()
-        .filter(|id| headers.iter().any(|header| header["message_id"] == **id))
-        .cloned()
-        .collect())
 }
 
 // ---- The harness ----
@@ -295,9 +383,14 @@ impl Harness for Sessions {
             call.var(HOME.var)
                 .context("Hermes did not say where its home is")?,
         );
+        // The trait is not async, and the call comes from the async MCP server (multi-threaded).
+        let id = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(async { self.gateway(&home).await?.joining().await })
+        })?;
         Ok(Some(Conversation {
             harness: self.id().into(),
-            id: calling(&home)?,
+            id,
             agent: Agent {
                 pid: None,
                 home: Some(home),
@@ -314,57 +407,50 @@ impl Harness for Sessions {
             let (Ok(text), Some(id)) = (envelope(message), message["message_id"].as_str()) else {
                 return Sent::Refused(Limit::Failed("the message has no text or id".into()));
             };
-            let mut gateway = match Gateway::connect(&self.home(conversation)).await {
-                Ok(gateway) => gateway,
-                Err(error) => return Sent::Refused(Limit::Unreachable(format!("{error:#}"))),
-            };
             let session = &conversation.id;
-            let busy = match gateway.sessions().await {
-                Ok(sessions) => sessions
-                    .iter()
-                    .any(|row| row["session_id"] == *session && row["running"] == true),
-                Err(error) => return Sent::Refused(Limit::Failed(error.to_string())),
-            };
-            if let Err(error) = gateway
-                .call("session.resume", json!({"session_id":session}))
-                .await
-            {
-                return Sent::Refused(Limit::Failed(error.to_string()));
+            let sent = async {
+                let mut gateway = self.gateway(&self.home(conversation)).await?;
+                // No transcript: only the attachment is wanted, and it could pass the frame limit.
+                gateway
+                    .call(
+                        "session.resume",
+                        json!({"session_id":session,"omit_messages":true}),
+                    )
+                    .await?;
+                // The message id names the submission, so a message sent twice is one message.
+                let receipt = gateway
+                    .call(
+                        "prompt.submit",
+                        json!({"session_id":session,"submission_id":id,"text":text}),
+                    )
+                    .await?;
+                // Submitted to a running turn it only waits for the next: hand it to the turn.
+                if receipt["status"] != "queued" {
+                    return anyhow::Ok("started");
+                }
+                let steered = gateway
+                    .call(
+                        "prompt.steer_queued",
+                        json!({"session_id":session,"admission_id":receipt["admission_id"]}),
+                    )
+                    .await;
+                Ok(if steered.is_ok() { "steered" } else { "queued" })
             }
-            // The message id names the submission, so a message sent twice is one message.
-            let receipt = gateway
-                .call(
-                    "prompt.submit",
-                    json!({"session_id":session,"submission_id":id,"text":text}),
-                )
-                .await;
-            let admission = match receipt {
-                Ok(receipt) => receipt["admission_id"].clone(),
-                Err(error) => return Sent::Refused(Limit::Failed(error.to_string())),
-            };
-            let route = if !busy {
-                "started"
-            } else if gateway
-                .call(
-                    "prompt.steer_queued",
-                    json!({"session_id":session,"admission_id":admission}),
-                )
-                .await
-                .is_ok()
-            {
-                "steered"
-            } else {
-                "queued"
-            };
-            tracing::info!(route, conversation = %IdHash(session), "the message was handed to the Hermes session");
-            Sent::Accepted
+            .await;
+            match sent {
+                Ok(route) => {
+                    tracing::info!(route, conversation = %IdHash(session), "the message was handed to the Hermes session");
+                    Sent::Accepted
+                }
+                Err(error) => Sent::Refused(Limit::Unreachable(format!("{error:#}"))),
+            }
         })
     }
 
     fn state<'a>(&'a self, conversation: &'a Conversation) -> BoxFuture<'a, State> {
         Box::pin(async move {
             let listed = async {
-                Gateway::connect(&self.home(conversation))
+                self.gateway(&self.home(conversation))
                     .await?
                     .sessions()
                     .await
@@ -402,16 +488,13 @@ impl Harness for Sessions {
         ids: &'a [String],
     ) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
-            let (home, session, ids) = (
-                self.home(conversation),
-                conversation.id.clone(),
-                ids.to_vec(),
-            );
-            tokio::task::spawn_blocking(move || seen(&home, &session, &ids))
+            let events = async {
+                let mut gateway = self.gateway(&self.home(conversation)).await?;
+                gateway.events(&conversation.id, None).await
+            };
+            events
                 .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default()
+                .map_or_else(|_| Vec::new(), |(_, events)| taken(&events, ids))
         })
     }
 }
@@ -659,39 +742,62 @@ mod tests {
         assert!(edited("mcp_servers: [a]\n", Some(ENTRY)).is_err());
     }
 
-    /// A session's `voice_connect` call is in flight while an assistant row holds it and no tool row answers it.
     #[test]
-    fn the_session_joining_is_the_one_with_an_unanswered_join_call() {
-        let dir = crate::test_support::temp_dir("hermes-db");
-        let db = rusqlite::Connection::open(dir.path().join("state.db")).unwrap();
-        db.execute_batch(
-            "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT, tool_calls TEXT);",
-        )
-        .unwrap();
-        let call = |id: &str| json!([{"id":id,"function":{"name":JOIN_TOOL}}]).to_string();
-        let row = |session: &str, role: &str, content: &str, id: &str, calls: &str| {
-            db.execute(
-                "INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls) VALUES (?1, ?2, ?3, NULLIF(?4, ''), NULLIF(?5, ''))",
-                [session, role, content, id, calls],
-            )
-            .unwrap();
-        };
-        assert!(calling(dir.path()).is_err(), "nobody is joining");
-        row("a", "assistant", "", "", &call("c1"));
-        row("a", "tool", "ok", "c1", "");
-        row("b", "assistant", "", "", &call("c2"));
-        assert_eq!(calling(dir.path()).unwrap(), "b");
-        row("c", "assistant", "", "", &call("c3"));
-        assert!(calling(dir.path()).is_err(), "two are joining");
+    fn a_join_call_is_in_flight_from_its_start_to_its_answer_under_either_name() {
+        let start = |id: &str, name: &str, args: Value| json!({"type":"tool.start","payload":{"tool_id":id,"name":name,"args":args}});
+        let done = |id: &str| json!({"type":"tool.complete","payload":{"tool_id":id}});
+        let bridged = json!({"calls":[{"name":JOIN_TOOL,"arguments":{}}]});
+        assert!(!call_in_flight(&[start("a", "terminal", json!({}))]));
+        assert!(call_in_flight(&[start("a", JOIN_TOOL, json!({}))]));
+        assert!(call_in_flight(&[start("a", "tool_call", bridged.clone())]));
+        assert!(!call_in_flight(&[
+            start("a", JOIN_TOOL, json!({})),
+            done("a")
+        ]));
+        assert!(call_in_flight(&[
+            start("a", JOIN_TOOL, json!({})),
+            done("a"),
+            start("b", "tool_call", bridged),
+        ]));
+    }
 
-        let sent = envelope(
-            &json!({"channel":"voice","session_id":"s","revision":1,"epoch":1,"message_id":"m1","text":"words"}),
-        )
-        .unwrap();
-        row("b", "user", &sent, "", "");
-        row("b", "user", "no tag here", "", "");
+    #[test]
+    fn a_message_is_taken_once_admitted_and_no_longer_waiting_for_a_turn() {
+        let info = |status: &str, steering: bool| json!({"type":"session.info","payload":{"pending":[{"input_id":"m1","status":status,"steering":steering}]}});
+        let empty = json!({"type":"session.info","payload":{"pending":[]}});
         let ids = ["m1".to_owned(), "m2".to_owned()];
-        assert_eq!(seen(dir.path(), "b", &ids).unwrap(), ["m1"]);
-        assert!(seen(dir.path(), "a", &ids).unwrap().is_empty());
+        assert!(
+            taken(std::slice::from_ref(&empty), &ids).is_empty(),
+            "never admitted"
+        );
+        assert!(taken(&[info("queued", false)], &ids).is_empty(), "waiting");
+        assert_eq!(
+            taken(&[info("queued", false), info("started", true)], &ids),
+            ["m1"],
+            "steered into the turn"
+        );
+        assert_eq!(
+            taken(&[info("queued", false), info("started", false)], &ids),
+            ["m1"]
+        );
+        assert_eq!(
+            taken(&[info("started", true), empty], &ids),
+            ["m1"],
+            "consumed"
+        );
+    }
+
+    #[test]
+    fn a_named_profile_falls_back_to_the_gateway_of_its_root() {
+        let homes = |path: &str| control_homes(Path::new(path));
+        assert_eq!(homes("/h/.hermes"), [Path::new("/h/.hermes")]);
+        assert_eq!(
+            homes("/h/.hermes/profiles/work"),
+            [
+                Path::new("/h/.hermes/profiles/work"),
+                Path::new("/h/.hermes")
+            ]
+        );
+        assert_eq!(homes("/h/.hermes/profiles/.x").len(), 1);
     }
 }

@@ -182,6 +182,13 @@ fn script(request: &Request, done: &mut HashSet<String>) -> (Reply, Duration) {
             done.insert(key);
             return (Reply::Call { tool, args }, wait);
         }
+        // Hermes defers MCP tools behind a `tool_call` bridge: the call is named `mcp__<server>__<tool>` inside it.
+        if let Some(tool) = tool("tool_call") {
+            done.insert(key);
+            let args =
+                json!({"calls":[{"name":format!("mcp__sidevoice__{name}"),"arguments":args}]});
+            return (Reply::Call { tool, args }, wait);
+        }
     }
     (Reply::Text("mock reply"), Duration::ZERO)
 }
