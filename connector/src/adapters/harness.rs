@@ -62,6 +62,8 @@ pub struct CallContext<'a> {
     pub client: &'a Value,
     /// The MCP client's capabilities, from `initialize`.
     pub client_capabilities: &'a Value,
+    /// The tool being called; `None` outside a call (at `initialize`).
+    pub tool: Option<&'a str>,
 }
 
 impl CallContext<'_> {

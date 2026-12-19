@@ -428,6 +428,7 @@ mod tests {
                 meta: &json!({}),
                 client: &json!({"name":"cursor-vscode"}),
                 client_capabilities: &editor_caps(),
+                tool: None,
             })
             .unwrap()
             .unwrap()
@@ -523,6 +524,7 @@ mod tests {
                 meta: &json!({}),
                 client: &json!({"name":"cursor-vscode"}),
                 client_capabilities: &editor_caps(),
+                tool: None,
             })
             .unwrap();
         assert_eq!(generic, None);

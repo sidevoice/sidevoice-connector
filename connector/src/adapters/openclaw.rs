@@ -5,8 +5,9 @@
 //! `openclaw.json`.
 //!
 //! OpenClaw tells its MCP servers nothing about the session calling, so a join finds it from the Gateway's side: the
-//! one running session whose last step is a call of a Sidevoice tool still without its result. Two sessions joining at the same
-//! moment cannot be told apart: both calls fail, and each agent calls `voice_connect` again.
+//! one running session whose last assistant message calls `voice_connect` still without its result. Two sessions joining
+//! at the same moment cannot be told apart: both calls fail, and each agent calls `voice_connect` again. A restarted
+//! MCP server does not rejoin by itself (it has no call of its own to match): the agent calls `voice_connect`.
 //!
 //! Not covered: OpenClaw run without a Gateway (`openclaw chat`, `tui --local`, `agent --local`): nothing outside
 //! its process can reach it. A Gateway that keeps its token anywhere but `openclaw.json` (a SecretRef, an
@@ -35,7 +36,7 @@ use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 /// The MCP client name OpenClaw announces, and the server's name in it (so the tool is `sidevoice__voice_connect`).
 const CLIENT: &str = "openclaw-bundle-mcp";
 const SERVER: &str = "sidevoice";
-const TOOLS: &str = "sidevoice__";
+const JOIN_TOOL: &str = "sidevoice__voice_connect";
 const DEFAULT_PORT: u16 = 18789;
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -90,7 +91,9 @@ impl Harness for Sessions {
     }
 
     fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
-        if call.client.get("name").and_then(Value::as_str) != Some(CLIENT) {
+        if call.tool != Some("voice_connect")
+            || call.client.get("name").and_then(Value::as_str) != Some(CLIENT)
+        {
             return Ok(None);
         }
         let mut link = Link::to_gateway(&self.profile).context(
@@ -106,7 +109,7 @@ impl Harness for Sessions {
             let Some(key) = session["key"].as_str() else {
                 continue;
             };
-            let history = link.call("chat.history", json!({"sessionKey":key,"limit":4}))?;
+            let history = link.call("chat.history", json!({"sessionKey":key,"limit":50}))?;
             if is_joining(&history) {
                 joining.push(key.to_owned());
             }
@@ -118,10 +121,10 @@ impl Harness for Sessions {
                 agent: Agent::default(),
             })),
             Err(joining) if joining.is_empty() => bail!(
-                "OpenClaw did not say which session is calling: none of its Gateway's sessions is calling a Sidevoice tool"
+                "OpenClaw did not say which session is calling: none of its Gateway's sessions is calling voice_connect"
             ),
             Err(joining) => bail!(
-                "OpenClaw did not say which session is calling: {} sessions of its Gateway are calling a Sidevoice tool at the same moment. None joined; call voice_connect again",
+                "OpenClaw did not say which session is calling: {} sessions of its Gateway are calling voice_connect at the same moment. None joined; call voice_connect again",
                 joining.len()
             ),
         }
@@ -201,9 +204,8 @@ impl Harness for Sessions {
     }
 }
 
-/// Whether a session's last assistant message calls a Sidevoice tool that has no result yet (the other tools called
-/// beside it may already have theirs). `voice_connect` is one; so is the first `voice_say` of an MCP server OpenClaw has
-/// restarted, which is how that one rejoins by itself.
+/// Whether a session's last assistant message calls `voice_connect` and it has no result yet (the other tools called
+/// beside it may already have theirs).
 fn is_joining(history: &Value) -> bool {
     let messages = history["messages"]
         .as_array()
@@ -220,9 +222,7 @@ fn is_joining(history: &Value) -> bool {
         .flatten()
         .filter(|block| {
             block["type"] == "toolCall"
-                && block["name"]
-                    .as_str()
-                    .is_some_and(|name| name.starts_with(TOOLS))
+                && block["name"].as_str().is_some_and(|name| name == JOIN_TOOL)
         })
         .any(|call| {
             !messages[last..].iter().any(|message| {
@@ -493,6 +493,7 @@ mod tests {
             meta: &Value::Null,
             client,
             client_capabilities: &Value::Null,
+            tool: Some("voice_connect"),
         }
     }
 
@@ -518,6 +519,13 @@ mod tests {
             format!("{error:#}").contains("through its Gateway"),
             "{error:#}"
         );
+        // Outside a call of voice_connect (initialize, another tool) nothing is asked of the Gateway: no session is
+        // taken for the caller, whatever else is calling a Sidevoice tool.
+        for tool in [None, Some("voice_say"), Some("get_messages")] {
+            let mut context = call_of(&client, &none);
+            context.tool = tool;
+            assert!(sessions.identify(&context).unwrap().is_none());
+        }
     }
 
     #[test]
@@ -532,10 +540,10 @@ mod tests {
             json!({"role":"user"}),
             said(vec![join.clone()])
         ])));
-        assert!(is_joining(&history(vec![said(vec![call(
-            "sidevoice__voice_say",
-            "a"
-        )])])));
+        // Another session's pending get_messages or voice_say is not a join.
+        for tool in ["sidevoice__voice_say", "sidevoice__get_messages"] {
+            assert!(!is_joining(&history(vec![said(vec![call(tool, "a")])])));
+        }
         // Another tool beside it answered first: the join call is still waiting.
         assert!(is_joining(&history(vec![
             said(vec![call("other__tool", "b"), join.clone()]),

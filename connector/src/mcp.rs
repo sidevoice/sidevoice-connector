@@ -474,7 +474,7 @@ impl Facade {
         meta: &Value,
         client: &Value,
         client_caps: &Value,
-        call: bool,
+        tool: Option<&str>,
     ) {
         if self.rejoin_settled.load(Ordering::Acquire) || self.several_chats() {
             return;
@@ -485,9 +485,10 @@ impl Facade {
             meta,
             client,
             client_capabilities: client_caps,
+            tool,
         };
         let identified = self.registry.identify(&context).ok().flatten();
-        if identified.is_some() || call {
+        if identified.is_some() || tool.is_some() {
             self.rejoin_settled.store(true, Ordering::Release);
         }
         let Some(conversation) = identified else {
@@ -651,6 +652,7 @@ impl Facade {
                     meta: &meta,
                     client: &client,
                     client_capabilities: &client_caps,
+                    tool: Some(name),
                 };
                 let conversation = self
                     .registry
@@ -1122,6 +1124,7 @@ impl Facade {
                             meta: &meta,
                             client: &client,
                             client_capabilities: &client_caps,
+                            tool: Some(name),
                         };
                         self.registry.identify(&call).ok().flatten()
                     }
@@ -1287,7 +1290,7 @@ impl ServerHandler for Facade {
                 crate::rejoin::MAX_AGE,
             );
             facade
-                .rejoin_by_itself(&json!({}), &client, &caps, false)
+                .rejoin_by_itself(&json!({}), &client, &caps, None)
                 .await;
         });
         self.negotiate_initialize(&request)
@@ -1320,7 +1323,7 @@ impl ServerHandler for Facade {
             .client_capabilities()
             .and_then(|value| serde_json::to_value(value).ok())
             .unwrap_or_else(|| json!({}));
-        self.rejoin_by_itself(&meta, &client, &client_caps, true)
+        self.rejoin_by_itself(&meta, &client, &client_caps, Some(&request.name))
             .await;
         let result = self
             .invoke(&request.name, args, meta, client, client_caps)
