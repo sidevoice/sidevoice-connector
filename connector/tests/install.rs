@@ -41,7 +41,11 @@ fn codex_program(profile: &Profile) -> PathBuf {
 fn codex_installed(profile: &Profile) {
     let program = codex_program(profile);
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::write(&program, "#!/bin/sh\necho 'No MCP server named sidevoice found.' >&2\nexit 1\n").unwrap();
+    fs::write(
+        &program,
+        "#!/bin/sh\necho 'No MCP server named sidevoice found.' >&2\nexit 1\n",
+    )
+    .unwrap();
     Files::make_executable(&program);
     let shell = profile.root.join("login-shell");
     fs::write(
