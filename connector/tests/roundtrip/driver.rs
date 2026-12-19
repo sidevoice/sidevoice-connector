@@ -3,7 +3,7 @@
 //! path: a real core, the real connector daemon, the connector registering its MCP server with the agent by itself
 //! (`agents connect`), and the person's words arriving as the app sends them (`/api/presentation/text`).
 
-use super::mock::Mock;
+use super::mock::{Mock, Route};
 use super::support::*;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
@@ -141,14 +141,11 @@ impl World {
 
     /// Injects "Reply with <token> via voice_say" and waits for the token to come back as the agent's `voice_say`,
     /// for the conversation to have gone working and idle, and for the core to have the message marked read.
-    /// Returns whether the connector accepted the delivery while a turn was running that had not said `SLOW-step` yet,
-    /// and the token came back in that turn: the conversation never went idle in between.
-    fn round_trip(&self, thread: &str, token: &str) -> bool {
-        let id = self.speak(thread, &format!("Reply with {token} via voice_say"));
+    /// Returns how the message reached the model, as the mock saw it.
+    fn round_trip(&self, thread: &str, token: &str) -> Route {
+        self.speak(thread, &format!("Reply with {token} via voice_say"));
         let mut working = Vec::new();
-        let mut mid_turn = None;
-        // Where `working` stood when the delivery was accepted, and when the token first came back.
-        let (mut accepted_at, mut said_at) = (0, None);
+        let mut said = false;
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             if let Some(now) = self
@@ -157,26 +154,8 @@ impl World {
             {
                 working.push(now);
             }
-            if mid_turn.is_none() {
-                let accepted = self.binding(thread).is_some_and(|binding| {
-                    binding["deliveries"].as_array().is_some_and(|deliveries| {
-                        deliveries.iter().any(|delivery| {
-                            delivery["message_id"] == id && delivery["result"] == "accepted"
-                        })
-                    })
-                });
-                if accepted {
-                    accepted_at = working.len().saturating_sub(1);
-                    mid_turn = Some(
-                        working.last() == Some(&true)
-                            && self.row(thread, "assistant", "SLOW-step").is_none(),
-                    );
-                }
-            }
-            if said_at.is_none() && self.row(thread, "assistant", token).is_some() {
-                said_at = Some(working.len());
-            }
-            if said_at.is_some() && working.ends_with(&[true, false]) {
+            said = said || self.row(thread, "assistant", token).is_some();
+            if said && working.ends_with(&[true, false]) {
                 break;
             }
             assert!(
@@ -185,22 +164,15 @@ impl World {
             );
             std::thread::sleep(Duration::from_millis(25));
         }
-        let delivered = self
-            .row(thread, "user", token)
-            .expect("the delivered message is in the core's history");
+        // Confirmed once the agent shows it took the message in: for one handed to a running turn, when that turn settles.
+        let delivered = until("the delivered message is confirmed read", 30, || {
+            self.row(thread, "user", token)
+                .filter(|row| row["status"] == "read")
+        });
         assert_eq!(delivered["status"], "read", "{delivered}");
-        // Taken into the running turn, not queued behind it: the connector says which route a message took (Codex: steer,
-        // or queue for the next turn), and the conversation never went idle between acceptance and the token (a gap
-        // shorter than the polling, a few tens of ms, would not be seen).
-        let said_at = said_at.expect("the token came back");
-        let log =
-            std::fs::read_to_string(self.profile.data().join("connector.log")).unwrap_or_default();
-        let queued = log
-            .lines()
-            .any(|line| line.contains(&id) && line.contains("route=\"queue"));
-        mid_turn.expect("the connector accepted the delivery")
-            && !queued
-            && working[accepted_at..said_at].iter().all(|working| *working)
+        self.mock
+            .route(token)
+            .expect("a model request carried the token")
     }
 }
 
@@ -212,8 +184,20 @@ fn token() -> String {
 /// is the harness's whole part: it starts the CLI against `world.mock` (told to run [`MODEL`]) with the connector
 /// registered through `world.register`, has the agent join voice by itself, as it does when the person asks (a first
 /// prompt `JOIN voice`), waits for that turn to end, and returns the conversation's id as the agent names it, and a
-/// guard that stops the CLI when dropped.
+/// guard that stops the CLI when dropped. The harness takes a message that arrives during a turn into that turn (steer):
+/// the busy step asserts the mock saw it continue the running turn.
 pub fn run(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
+    suite(id, join, Route::Steered);
+}
+
+/// [`run`] for a harness that holds a message that arrives during a turn for a new one (queue only): the busy step
+/// asserts the mock saw it open a new turn, after the running one's answer.
+#[allow(dead_code)] // the queue-only adapters (Copilot, Grok Build, ...) call it from their own branches
+pub fn run_queued(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
+    suite(id, join, Route::Queued);
+}
+
+fn suite(id: &str, join: fn(&World) -> (String, Box<dyn Any>), busy: Route) {
     let world = World::start(id);
     let (thread, _agent) = join(&world);
 
@@ -236,16 +220,16 @@ pub fn run(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
     // Injection while idle: the token comes back, and the conversation went working, then idle.
     world.round_trip(&thread, &token());
 
-    // Injection while busy: a long turn is running when the second message arrives, and the connector accepts it
-    // into that turn, before the turn's step. The step itself is not awaited: Codex drops the in-flight answer a
-    // steered message overtakes.
+    // Injection while busy: a long turn is running when the second message arrives; the mock model, which sees every
+    // request, says whether it joined that turn or waited for a new one.
     world.speak(&thread, "SLOW work");
     until("the connector reports it working", 60, || {
         world.working(&thread)?.then_some(())
     });
-    assert!(
+    assert_eq!(
         world.round_trip(&thread, &token()),
-        "the delivery was not accepted into the running turn"
+        busy,
+        "the message reached the model by the wrong route while a turn was running"
     );
 
     // Model: the connector reports the one the CLI was told to run.
