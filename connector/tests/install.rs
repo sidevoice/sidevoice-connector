@@ -37,11 +37,11 @@ fn codex_program(profile: &Profile) -> PathBuf {
     profile.root.join("codex-bin/codex")
 }
 
-/// Codex installed in the profile: a stand-in of its CLI.
+/// Codex installed in the profile: a stand-in of its CLI, which has no `sidevoice` server.
 fn codex_installed(profile: &Profile) {
     let program = codex_program(profile);
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(&program, "#!/bin/sh\necho 'No MCP server named sidevoice found.' >&2\nexit 1\n").unwrap();
     Files::make_executable(&program);
     let shell = profile.root.join("login-shell");
     fs::write(
