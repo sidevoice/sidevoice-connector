@@ -105,9 +105,19 @@ fn codex_names_its_conversation_in_each_calls_meta() {
 
     let thread = "019a0000-0000-7000-8000-000000000001";
     let turn = json!({"session_id": thread, "thread_id": thread, "turn_id": "turn-1"}).to_string();
+    for arguments in [json!({}), json!({"title": "  \t"})] {
+        let refused = mcp.request(
+            "tools/call",
+            json!({"name": "voice_connect", "arguments": arguments,
+                   "_meta": {"callId": "call-0", "x-codex-turn-metadata": turn}}),
+        );
+        assert_eq!(refused["isError"], true, "{refused}");
+        let text = refused["content"][0]["text"].as_str().unwrap_or("");
+        assert!(text.contains("needs a title"), "{text}");
+    }
     let joined = mcp.request(
         "tools/call",
-        json!({"name": "voice_connect", "arguments": {},
+        json!({"name": "voice_connect", "arguments": {"title": "Codex chat"},
                "_meta": {"callId": "call-1", "x-codex-turn-metadata": turn}}),
     );
     assert_ne!(joined["isError"], true, "{joined}");

@@ -1,7 +1,7 @@
 mod binary;
 mod harness;
 mod registration;
-#[cfg(any(test, feature = "testbench"))]
+#[cfg(test)]
 pub(crate) use registration::PROGRAMS;
 
 pub use harness::Sessions;
@@ -18,6 +18,17 @@ pub const HOME: crate::profile::AgentHome = crate::profile::AgentHome {
     always_passed: false,
     config: true,
     check_parent: false,
+};
+
+/// Claude Code, as the adapters' module root lists it.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "claude",
+    display_name: "Claude Code",
+    is_client: |client| super::client_name(client).contains("claude"),
+    homes: &[HOME],
+    programs: &registration::PROGRAMS,
+    private_id_prefixes: &[],
+    build: |_| std::sync::Arc::new(Sessions::default()),
 };
 
 use super::envelope;

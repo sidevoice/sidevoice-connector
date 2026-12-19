@@ -267,6 +267,15 @@ mod tests {
         assert_eq!(Processes::parent(u32::MAX), None);
     }
 
+    #[test]
+    fn this_process_shows_its_arguments_as_a_list() {
+        let arguments = Processes::arguments(std::process::id()).expect("own arguments");
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_stem().unwrap().to_string_lossy();
+        assert!(arguments[0].contains(&*name), "{arguments:?}");
+        assert_eq!(Processes::arguments(u32::MAX), None);
+    }
+
     #[tokio::test]
     async fn a_child_is_stopped_only_as_its_recorded_self_and_is_gone_once_dead() {
         let mut child = Processes::spawn_tree(sleeper_command()).await.unwrap();

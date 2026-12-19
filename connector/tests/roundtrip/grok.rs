@@ -8,17 +8,28 @@
 //! `SIDEVOICE_TEST_GROK`: the `grok` program (default: `~/.grok/bin/grok`, else `PATH`). `SIDEVOICE_TEST_TMUX`: `tmux`.
 #![cfg(unix)]
 
-use super::driver::{World, MODEL};
-use super::support::until;
-use serde_json::Value;
+use super::driver::{self, World, MODEL};
+use super::mock::Hooks;
+use super::support::{private_dir, until};
+use serde_json::{json, Value};
 use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 pub fn join(world: &World) -> (String, Box<dyn Any>) {
+    // Grok 2.0 shows the model no MCP tool of its own: one `CallMcpTool` takes the server, the tool and its arguments.
+    world.mock.hooks(Hooks {
+        wrap: |name, args| {
+            let call = json!({"server": "sidevoice", "toolName": name, "description": "voice", "arguments": args});
+            ("CallMcpTool".into(), call)
+        },
+        ..Hooks::default()
+    });
     let program = program();
-    let home = world.profile.root.join("grok");
+    // Grok's home is its default, `~/.grok` of the profile's own `HOME`.
+    let home = world.profile.root.join("home/.grok");
+    private_dir(&home);
     std::fs::write(
         home.join("config.toml"),
         format!(
@@ -123,4 +134,10 @@ fn session(file: &Path, cwd: &Path) -> Option<String> {
         .find(|entry| entry["cwd"].as_str().map(Path::new) == Some(cwd))?["session_id"]
         .as_str()
         .map(str::to_owned)
+}
+
+#[test]
+#[ignore = "needs the pinned core and Grok Build 2.0: see the header of main.rs"]
+fn grok() {
+    driver::run_queued("grok", join);
 }

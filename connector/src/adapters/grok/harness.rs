@@ -4,13 +4,14 @@
 
 use super::{call, canonical, delivery, listen_route, sessions, HOME};
 use crate::adapters::envelope;
+use crate::adapters::client_name;
 use crate::adapters::harness::{
     Agent, CallContext, Conversation, Harness, Inbound, Limit, Model, Sent, State, Status,
 };
 use crate::adapters::registration::Registration;
 use crate::platform::process::{Process, Processes};
 use crate::profile::Profile;
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{anyhow, bail, Result};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -21,8 +22,6 @@ use std::path::Path;
 const CLIENT: &str = "sidevoice";
 const IDLE: &str = "AGENT_HOST_SESSION_STATUS_IDLE";
 const RUNNING: &str = "AGENT_HOST_SESSION_STATUS_RUNNING";
-/// Why a client named "Cursor" that Grok does not serve is not joined.
-const NOT_GROK: &str = "This client calls itself Cursor but Grok Build is not serving it (Sidevoice no longer supports the Cursor editor or cursor-agent), so Sidevoice cannot tell which conversation this is";
 
 /// Grok's sessions, as the connector follows them.
 pub struct Sessions {
@@ -70,48 +69,22 @@ fn window(home: &Path, daemon: u32) -> Option<String> {
     window_session(home, Processes::parent(daemon)?)
 }
 
+/// Whether an MCP client is Grok's. Its client says "Cursor", so the daemon that started this server tells: Grok's own
+/// (the same program as Cursor's) has Grok in its command line. `identify` then checks where it listens.
+pub(crate) fn is_client(client: &Value) -> bool {
+    client_name(client).starts_with("cursor")
+        && Processes::parent(std::process::id())
+            .and_then(Processes::arguments)
+            .is_some_and(|args| {
+                let has = |word: &str| args.iter().any(|arg| arg.to_ascii_lowercase().contains(word));
+                has("agent-host") && has("grok")
+            })
+}
+
 /// Whether this process is the MCP server of one CLI window, which serves one conversation.
 fn served_by_window(profile: &Profile) -> bool {
     let home = profile.agent_home(HOME.var);
     daemon(home).is_some_and(|(daemon, _)| window(home, daemon).is_some())
-}
-
-/// Whether the MCP client calls itself "Cursor" (Grok's does; so does the Cursor editor).
-fn is_cursor_named(client: &Value) -> bool {
-    client
-        .get("name")
-        .and_then(Value::as_str)
-        .is_some_and(|name| {
-            let name = name.to_ascii_lowercase();
-            name.strip_prefix("cursor").is_some_and(|rest| {
-                rest.is_empty()
-                    || !rest.as_bytes()[0].is_ascii_alphanumeric() && rest.as_bytes()[0] != b'_'
-            })
-        })
-}
-
-/// Whether the client declares MCP Apps support (the `io.modelcontextprotocol/ui` extension, HTML views).
-fn declares_apps(capabilities: &Value) -> bool {
-    capabilities
-        .pointer("/extensions/io.modelcontextprotocol~1ui")
-        .is_some_and(|ui| {
-            ui.get("mimeTypes")
-                .and_then(Value::as_array)
-                .is_none_or(|types| {
-                    types.iter().any(|value| {
-                        value
-                            .as_str()
-                            .is_some_and(|name| name.to_ascii_lowercase().starts_with("text/html"))
-                    })
-                })
-        })
-}
-
-/// Whether the MCP client is the one of Grok's Agents Window, which serves several chats through one server: Grok's
-/// client calls itself "Cursor" and declares MCP Apps support, and its CLI window, which serves one conversation
-/// (`served_by_window`), is told apart by its daemon.
-pub(crate) fn is_agents_window(client: &Value, capabilities: &Value, profile: &Profile) -> bool {
-    is_cursor_named(client) && declares_apps(capabilities) && !served_by_window(profile)
 }
 
 /// Runs `future` to its end on a runtime of its own: identify is not async. Blocks its caller up to the call's timeout.
@@ -161,7 +134,12 @@ fn running_in(listed: &[Value], cwd: &Path) -> Result<String> {
 
 impl Harness for Sessions {
     fn id(&self) -> &'static str {
-        "grok"
+        super::ADAPTER.id
+    }
+
+    /// A CLI window's own server serves one conversation; one of a shared daemon or the Agents Window, several.
+    fn hosts_several_chats(&self, client: &Value, _client_capabilities: &Value) -> Option<bool> {
+        is_client(client).then(|| !served_by_window(&self.profile))
     }
 
     fn registration(&self) -> &dyn Registration {
@@ -171,19 +149,18 @@ impl Harness for Sessions {
     /// Grok's MCP servers are children of its agent-host daemon (its MCP client says "Cursor", so that says nothing).
     /// A CLI window's own daemon is the child of the window, which `active_sessions.json` names the session of; else
     /// it is the session running a turn in this server's folder.
-    /// A client that calls itself "Cursor" and is not served by Grok (the Cursor editor, or `cursor-agent`, which may
-    /// have inherited another agent's environment) is refused here, before the agents that read the environment.
     fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
+        // Only a join names a conversation: a later call is the binding's.
+        if call.tool.is_some_and(|tool| tool != "voice_connect") {
+            return Ok(None);
+        }
         let home = self.profile.agent_home(HOME.var);
-        let cursor = is_cursor_named(call.client);
         let Some((daemon, route)) = daemon(home) else {
-            ensure!(!cursor, NOT_GROK);
             return Ok(None);
         };
         let id = match window(home, daemon) {
             Some(id) => id,
             None => {
-                ensure!(!cursor || declares_apps(call.client_capabilities), NOT_GROK);
                 let listed = block(sessions(&route))??;
                 running_in(&listed, &std::env::current_dir()?)?
             }
@@ -310,31 +287,6 @@ mod tests {
             session("b", RUNNING, "/work"),
         ];
         assert!(running_in(&two, Path::new("/work")).is_err());
-    }
-
-    #[test]
-    fn a_cursor_client_grok_does_not_serve_is_refused() {
-        let dir = crate::test_support::temp_dir("grok-cursor");
-        let profile = Profile::for_test(dir.path(), &[HOME]);
-        let apps = json!({"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}});
-        let call = |client: &Value, capabilities: &Value| {
-            let env = |_: &str| None;
-            let call = CallContext {
-                env: &env,
-                meta: &json!({}),
-                client,
-                client_capabilities: capabilities,
-            };
-            Sessions::new(profile.clone()).identify(&call)
-        };
-        // No Grok daemon: a real Cursor editor (apps too) is refused, not left to the environment-based agents.
-        let cursor = json!({"name":"Cursor"});
-        assert!(call(&cursor, &apps).is_err());
-        assert!(call(&json!({"name":"cursor-vscode"}), &json!({})).is_err());
-        // Any other client is not Grok's to judge.
-        assert!(call(&json!({"name":"claude-code"}), &json!({}))
-            .unwrap()
-            .is_none());
     }
 
     #[test]

@@ -1084,7 +1084,7 @@ pub fn connect_command(id: &str) -> String {
 
 /// How the answer names an agent.
 fn agent_label(id: &str) -> String {
-    crate::messages::message(&format!("harness.{id}"), &json!({}))
+    crate::adapters::display_name(id).to_owned()
 }
 
 /// The agents found, as installing leaves them: no agent connected, and only an entry an older Sidevoice wrote
