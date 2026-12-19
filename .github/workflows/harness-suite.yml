@@ -46,4 +46,7 @@ jobs:
           npm install --global "@anthropic-ai/claude-code@$version"
       - name: OpenClaw, as pinned for the suite
         run: npm install --global openclaw@2026.12.15 --allow-scripts=openclaw
+      - name: Pi, as tested
+        shell: bash
+        run: npm install --global "@earendil-works/pi-coding-agent@1.10.0"
       - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1

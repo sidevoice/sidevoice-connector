@@ -415,7 +415,7 @@ mod tests {
             let text = fs::read_to_string(&file).unwrap();
             for (number, line) in text.lines().enumerate() {
                 let lower = line.to_ascii_lowercase();
-                // A name this short ("pi") is inside other words ("pid"): only the whole word is a mention.
+                // A name this short is inside other words (a process id): only the whole word is a mention.
                 let names_it = |name: &String| {
                     if name.len() > 2 {
                         lower.contains(name.as_str())

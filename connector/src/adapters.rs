@@ -35,6 +35,7 @@ adapters! {
     claude,
     codex,
     openclaw,
+    pi,
 }
 
 /// The adapter of harness `id`, if Sidevoice ships one.
@@ -536,9 +537,10 @@ mod tests {
         assert!(unidentified(None).contains("the agent did not say who it is"));
         for text in [codex, other] {
             assert!(
-                text.ends_with(
-                    "Sidevoice joins conversations of Cursor, Claude Code, Codex and OpenClaw."
-                ),
+                text.ends_with(&format!(
+                    "Sidevoice joins conversations of {}.",
+                    super::supported()
+                )),
                 "{text}"
             );
             assert!(!text.contains("SIDEVOICE_"), "{text}");
