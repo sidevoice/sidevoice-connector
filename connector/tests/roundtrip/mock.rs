@@ -391,7 +391,9 @@ fn render_chat(model: &str, reply: &Reply) -> (&'static str, String) {
     };
     let mut out = match reply {
         Reply::Text(text) => {
-            text.split_inclusive(' ')
+            // FLOOD streams word by word; any other text is one chunk.
+            let flood = *text == FLOOD.as_str();
+            text.split_inclusive(|c| flood && c == ' ')
                 .map(|word| chunk(json!({"role":"assistant","content":word}), None))
                 .collect::<String>()
                 + &chunk(json!({}), Some("stop"))

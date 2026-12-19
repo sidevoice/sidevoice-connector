@@ -199,7 +199,7 @@ impl Gateway {
                     continue;
                 }
                 if let Some(error) = frame.get("error") {
-                    bail!("Hermes refused {method} (code {})", error["code"]);
+                    bail!("Hermes refused {method} (code {}): {error}", error["code"]);
                 }
                 return Ok(frame["result"].clone());
             }
@@ -316,6 +316,8 @@ fn taken(events: &[Value], ids: &[String]) -> Vec<String> {
                 if row["steering"] == true {
                     steered = true;
                 } else {
+                    // Back in the queue (the steer was withdrawn): not handed over any more.
+                    steered = false;
                     started |= row["status"] == "started";
                 }
             }
@@ -466,15 +468,26 @@ impl Harness for Sessions {
                     if attempt > 0 {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                     }
-                    steered = gateway
+                    match gateway
                         .call(
                             "prompt.steer_queued",
                             json!({"session_id":session,"admission_id":receipt["admission_id"]}),
                         )
                         .await
-                        .is_ok();
-                    if steered {
-                        break;
+                    {
+                        Ok(_) => {
+                            steered = true;
+                            break;
+                        }
+                        // Refusals asking again cannot change: it already started, or Hermes cannot steer.
+                        Err(error)
+                            if ["admission_started", "unsupported_control"]
+                                .iter()
+                                .any(|reason| format!("{error:#}").contains(reason)) =>
+                        {
+                            break;
+                        }
+                        Err(_) => {}
                     }
                 }
                 Ok(if steered { "steered" } else { "queued" })
@@ -827,9 +840,28 @@ mod tests {
             "its own turn"
         );
         assert_eq!(
-            taken(&[info("queued", false), info("started", true), empty], &ids),
+            taken(
+                &[info("queued", false), info("started", true), empty.clone()],
+                &ids
+            ),
             ["m1"],
             "steered and settled"
+        );
+        assert!(
+            none(&[info("started", true), info("queued", false), empty]),
+            "steered, back in the queue, then cancelled"
+        );
+        assert_eq!(
+            taken(
+                &[
+                    info("started", true),
+                    info("queued", false),
+                    info("started", false)
+                ],
+                &ids
+            ),
+            ["m1"],
+            "steered, back in the queue, then started"
         );
     }
 
