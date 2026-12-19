@@ -1,4 +1,5 @@
-//! GitHub Copilot CLI (`@github/copilot`) as a harness. A conversation is a Copilot session, named in the environment of
+//! GitHub Copilot CLI (`@github/copilot`) as a harness, and the forms that run the same runtime on the same home (VS
+//! Code's Copilot agent host, the GitHub Copilot app). A conversation is a Copilot session, named in the environment of
 //! the MCP server Copilot starts for it (`COPILOT_AGENT_SESSION_ID`), and followed through the session's own
 //! `events.jsonl`.
 //!
@@ -9,18 +10,21 @@
 //! arrives during a turn is queued and is read when the turn ends.
 //!
 //! Registration is Copilot's own: `copilot mcp add`, `copilot config experimental on`, and the person's consent to
-//! the extension in `permissions-config.json`.
+//! the extension in `permissions-config.json`. Without the CLI (only VS Code or the app, which read the same home), the
+//! same entry and setting are written into `mcp-config.json` and `settings.json`.
 
 use super::envelope;
 use super::harness::{Agent, CallContext, Conversation, Harness, Inbound, Limit, Sent, State};
+use super::markers::{Marker, Root};
 use super::registration::{
-    cli_step, installed, no_fallbacks, read_profile_file, run_required, strings, AgentError,
+    cli_step, installed, read_profile_file, run_required, strings, AgentError,
     AgentHost, Entry, Launch, Manual, ManualStep, Programs, Registered, Registration,
     RegistrationState,
 };
 use super::transcript::{self, Observed, TranscriptReader};
 use super::watch::Watches;
 use crate::platform::fs::{Files, Fs};
+use crate::platform::target;
 use crate::profile::{AgentHome, HomeDefault, Profile};
 use anyhow::{bail, Context, Result};
 use futures_util::future::BoxFuture;
@@ -119,12 +123,48 @@ fn joined(inbox: &std::path::Path) -> bool {
 /// Counts the messages this process sends, so two in the same instant get two files.
 static SENT: AtomicU64 = AtomicU64::new(0);
 
-/// Where Copilot's CLI is: `copilot` on the person's PATH.
+/// Where Copilot's CLI is: `copilot` on the person's PATH, else where its install script puts it (the script adds that
+/// directory to the shell's profile only when the person agrees).
 pub(crate) const PROGRAMS: Programs = Programs {
     names: &["copilot"],
-    fallbacks: no_fallbacks,
+    fallbacks: |roots| vec![roots.home.join(".local/bin").join(target::exe_name("copilot"))],
     npm: None,
 };
+
+/// What marks Copilot installed without its CLI: the GitHub Copilot app, and the home every form of the runtime
+/// keeps its sessions in (VS Code's agent host included).
+const MARKERS: &[Marker] = &[
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Absolute,
+        path: "/Applications/GitHub Copilot.app",
+    },
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Home,
+        path: "Applications/GitHub Copilot.app",
+    },
+    Marker {
+        os: "macos",
+        kind: "session_state",
+        root: Root::Home,
+        path: ".copilot/session-state",
+    },
+    Marker {
+        os: "linux",
+        kind: "session_state",
+        root: Root::Home,
+        path: ".copilot/session-state",
+    },
+    Marker {
+        os: "windows",
+        kind: "session_state",
+        root: Root::Home,
+        path: ".copilot/session-state",
+    },
+];
 
 /// Copilot, as Sidevoice is installed in it (its [`Registration`]).
 pub struct Copilot;
@@ -166,9 +206,12 @@ impl Harness for Sessions {
         &Copilot
     }
 
-    /// Copilot's MCP servers run with the id of the session they serve. The id names a directory: it is a UUID.
+    /// Copilot's MCP servers run with the id of the session they serve. The id names a directory: it is a UUID. The
+    /// CLI announces itself as `copilot-cli`; a host of the same runtime may name itself otherwise, and is taken when
+    /// its server has the session's id. Another Copilot client (an IDE's language server) names no session: not ours.
     fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
-        if call.client.get("name").and_then(Value::as_str) != Some(CLIENT) {
+        let cli = call.client.get("name").and_then(Value::as_str) == Some(CLIENT);
+        if !cli && !((ADAPTER.is_client)(call.client) && call.var(SESSION_VAR).is_some()) {
             return Ok(None);
         }
         let id = call
@@ -213,7 +256,9 @@ impl Harness for Sessions {
                 state.inbound = Inbound::Blocked(Limit::InboundBlockedByPermissions {
                     reason: NOT_JOINED.into(),
                     remedy: "Copilot starts it with experimental mode on, after the person allows the extension \
-                             \"user:sidevoice\" (connect Copilot again in Sidevoice, then start a new session)."
+                             \"user:sidevoice\" (connect Copilot again in Sidevoice, then start a new session). In VS \
+                             Code and the Copilot app, allow it once when the chat asks to launch it; VS Code runs \
+                             extensions only while its setting chat.canvases.enabled is on."
                         .into(),
                 });
             }
@@ -419,10 +464,47 @@ fn set_approval(profile: &Profile, approved: bool) -> Result<()> {
     Ok(())
 }
 
+/// The entry as `copilot mcp add` writes it into `mcp-config.json`.
+fn entry(host: &dyn AgentHost) -> Value {
+    json!({"type":"local","command":host.command(),"args":host.args(),"env":host.mcp_env(),"tools":["*"]})
+}
+
+/// Sets (`Some`) or removes (`None`) a key of a JSON object of Copilot's home, keeping the rest; nothing is written
+/// when it changes nothing.
+fn edit_object(profile: &Profile, name: &str, pointer: &[&str], value: Option<Value>) -> Result<()> {
+    let mut config = read_object(profile, name)?.unwrap_or_else(|| json!({}));
+    let before = config.clone();
+    let (last, parents) = pointer.split_last().context("an empty pointer")?;
+    let mut at = &mut config;
+    for key in parents {
+        if at.get(*key).is_none() {
+            if value.is_none() {
+                return Ok(());
+            }
+            at[*key] = json!({});
+        }
+        at = at.get_mut(*key).filter(|at| at.is_object()).context("not an object")?;
+    }
+    let object = at.as_object_mut().context("not an object")?;
+    match value {
+        Some(value) => {
+            object.insert((*last).to_owned(), value);
+        }
+        None => {
+            object.remove(*last);
+        }
+    }
+    if config != before {
+        let file = home(profile).join(name);
+        let mut bytes = serde_json::to_vec_pretty(&config)?;
+        bytes.push(b'\n');
+        Files::replace(&file.canonicalize().unwrap_or(file), &bytes)?;
+    }
+    Ok(())
+}
+
 async fn connect_entry(host: &dyn AgentHost) -> Result<(), AgentError> {
-    let binary = host
-        .program()
-        .ok_or(AgentError::Key("agents.manual-required"))?;
+    let binary = host.program();
     let invalid = |_| AgentError::Key("agents.invalid");
     let profile = host.profile();
     match registration_state(host).registration.as_str() {
@@ -433,13 +515,26 @@ async fn connect_entry(host: &dyn AgentHost) -> Result<(), AgentError> {
     profile.validate_for_agent(home(profile)).map_err(invalid)?;
     Files::ensure_private_dir(home(profile)).map_err(|_| AgentError::Key("agents.invalid"))?;
     let state = registration_state(host).registration;
-    if state != "connected" {
-        if state == "outdated" {
-            run_required(host, home(profile), binary, &strings(&REMOVE)).await?;
+    match binary {
+        Some(binary) => {
+            if state != "connected" {
+                if state == "outdated" {
+                    run_required(host, home(profile), binary, &strings(&REMOVE)).await?;
+                }
+                run_required(host, home(profile), binary, &args_to_add(host)).await?;
+            }
+            run_required(host, home(profile), binary, &strings(&EXPERIMENTAL)).await?;
         }
-        run_required(host, home(profile), binary, &args_to_add(host)).await?;
+        // No CLI: what it would write, written here.
+        None => {
+            if state != "connected" {
+                edit_object(profile, "mcp-config.json", &["mcpServers", SERVER], Some(entry(host)))
+                    .map_err(invalid)?;
+            }
+            edit_object(profile, "settings.json", &["experimental"], Some(json!(true)))
+                .map_err(invalid)?;
+        }
     }
-    run_required(host, home(profile), binary, &strings(&EXPERIMENTAL)).await?;
     let dir = extension_dir(profile);
     fs::create_dir_all(&dir).map_err(|_| AgentError::Key("agents.invalid"))?;
     Files::replace(&dir.join("extension.mjs"), extension().as_bytes())
@@ -453,12 +548,11 @@ async fn disconnect_entry(host: &dyn AgentHost) -> Result<(), AgentError> {
         "foreign" => return Err(AgentError::Key("agents.foreign")),
         "invalid" => return Err(AgentError::Key("agents.invalid")),
         "not-connected" => {}
-        _ => {
-            let binary = host
-                .program()
-                .ok_or(AgentError::Key("agents.registration-unknown"))?;
-            run_required(host, home(profile), binary, &strings(&REMOVE)).await?;
-        }
+        _ => match host.program() {
+            Some(binary) => run_required(host, home(profile), binary, &strings(&REMOVE)).await?,
+            None => edit_object(profile, "mcp-config.json", &["mcpServers", SERVER], None)
+                .map_err(|_| AgentError::Key("agents.invalid"))?,
+        },
     }
     match fs::remove_dir_all(extension_dir(profile)) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -486,9 +580,9 @@ impl Registration for Copilot {
             let entry = registration_state(host);
             let program = host.find_program(&PROGRAMS);
             Ok(RegistrationState {
-                installed: installed(host.profile(), program.as_deref(), &[]),
+                installed: installed(host.profile(), program.as_deref(), MARKERS),
                 registered: Registered::from_name(&entry.registration),
-                automatic: program.is_some(),
+                automatic: true,
                 warnings: Vec::new(),
                 launch: entry.launch,
                 program,
@@ -568,10 +662,52 @@ mod tests {
         );
         let other = json!({"name":"claude-code"});
         assert!(sessions.identify(&call(&other, &env)).unwrap().is_none());
+        // A host of the same runtime under its own name, with the session's id: the same session.
+        let host = json!({"name":"vscode-agent-host (via GitHub Copilot)"});
+        assert_eq!(
+            sessions.identify(&call(&host, &env)).unwrap().unwrap().id,
+            "7ef6e053-1"
+        );
         let none = |_: &str| None;
         assert!(sessions.identify(&call(&client, &none)).is_err());
         let odd = |_: &str| Some("../x".to_owned());
         assert!(sessions.identify(&call(&client, &odd)).is_err());
+        // Another Copilot client that names no session (an IDE's language server) is not this agent's.
+        let ide = json!({"name":"GitHub Copilot"});
+        assert!(sessions.identify(&call(&ide, &none)).unwrap().is_none());
+    }
+
+    /// With no CLI (only VS Code or the Copilot app), connecting writes what the CLI would: the entry, experimental
+    /// mode, the extension and its approval, keeping the rest of each file; disconnecting removes them.
+    #[tokio::test]
+    async fn without_the_cli_the_entry_is_written_and_removed_in_the_files() {
+        let (profile, _scratch) = profile();
+        let host = TestHost(profile);
+        let config = home(host.profile()).join("mcp-config.json");
+        let settings = home(host.profile()).join("settings.json");
+        let other = json!({"type":"local","command":"/elsewhere/other","args":[]});
+        fs::write(&config, json!({"mcpServers":{"other":other}}).to_string()).unwrap();
+        fs::write(&settings, json!({"model":"m"}).to_string()).unwrap();
+        // The sessions any form of the runtime kept mark it installed.
+        fs::create_dir_all(host.profile().home.join(".copilot/session-state")).unwrap();
+        let state = Copilot.state(&host).await.unwrap();
+        assert!(state.automatic);
+        assert_eq!(state.installed, vec!["session_state"]);
+        Copilot.connect(&host).await.unwrap();
+        assert_eq!(registration_state(&host).registration, "connected");
+        let read = |file: &PathBuf| serde_json::from_slice::<Value>(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(read(&config)["mcpServers"]["other"], other);
+        assert_eq!(read(&config)["mcpServers"][SERVER]["tools"], json!(["*"]));
+        assert_eq!(read(&settings), json!({"model":"m","experimental":true}));
+        let approvals = read(&home(host.profile()).join("permissions-config.json"));
+        assert_eq!(
+            approvals["cross_location_approvals"]["*"]["tool_approvals"],
+            json!([approval()])
+        );
+        Copilot.disconnect(&host).await.unwrap();
+        assert_eq!(registration_state(&host).registration, "not-connected");
+        assert_eq!(read(&config), json!({"mcpServers":{"other":other}}));
+        assert!(!extension_dir(host.profile()).exists());
     }
 
     /// A tool call ends one turn and starts the next: only the turn end after a message without tool requests is idle.
