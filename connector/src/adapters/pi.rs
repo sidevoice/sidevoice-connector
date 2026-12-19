@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The MCP client name Pi announces, and the variable the extension names the session in for its MCP server.
 const CLIENT: &str = "pi";
@@ -51,17 +52,20 @@ import path from "node:path";
 
 const CONFIG = __CONFIG__;
 
+const STALE_MS = 2000;
+
 export default function (pi) {
   let inbox;
   let timer;
-  const close = () => {
-    clearInterval(timer);
-    if (inbox) fs.rmSync(inbox, { recursive: true, force: true });
-  };
+  const close = () => clearInterval(timer);
   pi.on("session_start", (_event, ctx) => {
     close();
     const id = ctx.sessionManager.getSessionId();
     inbox = path.join(CONFIG.inbox, id);
+    try {
+      // What a killed Pi left is stale: its messages are not this session's. A reload's are fresh and kept.
+      if (Date.now() - fs.statSync(inbox).mtimeMs > STALE_MS) fs.rmSync(inbox, { recursive: true, force: true });
+    } catch {}
     fs.mkdirSync(inbox, { recursive: true, mode: 0o700 });
     pi.registerMcpServer("sidevoice", {
       command: CONFIG.command,
@@ -70,12 +74,16 @@ export default function (pi) {
       exposure: "direct",
     });
     timer = setInterval(() => {
-      for (const name of fs.readdirSync(inbox).sort()) {
-        const file = path.join(inbox, name);
-        const text = fs.readFileSync(file, "utf8");
-        fs.unlinkSync(file);
-        pi.sendUserMessage(text, { deliverAs: "steer" });
-      }
+      try {
+        const now = new Date();
+        fs.utimesSync(inbox, now, now);
+        for (const name of fs.readdirSync(inbox).filter((name) => name.endsWith(".msg")).sort()) {
+          const file = path.join(inbox, name);
+          const text = fs.readFileSync(file, "utf8");
+          fs.unlinkSync(file);
+          pi.sendUserMessage(text, { deliverAs: "steer" });
+        }
+      } catch {}
     }, 200);
     timer.unref();
   });
@@ -129,10 +137,23 @@ impl Sessions {
         }
     }
 
-    /// The directory the extension of session `id` takes messages from; it exists while the session does.
+    /// The directory the extension of session `id` takes messages from; see [`joined`].
     fn inbox(&self, id: &str) -> PathBuf {
         inbox_dir(&self.profile).join(id)
     }
+}
+
+/// Counts the messages this process sends, so two in the same instant get two files.
+static SENT: AtomicU64 = AtomicU64::new(0);
+
+/// How long an inbox may go untouched and still be a running session's: the extension touches it every 200 ms.
+const STALE: Duration = Duration::from_secs(2);
+
+/// Whether the extension is running for this inbox: it exists and was touched lately. A killed Pi leaves it behind.
+fn joined(inbox: &std::path::Path) -> bool {
+    fs::metadata(inbox)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|touched| touched.elapsed().is_ok_and(|age| age < STALE))
 }
 
 fn home(profile: &Profile) -> &std::path::Path {
@@ -184,13 +205,14 @@ impl Harness for Sessions {
                 return Sent::Refused(Limit::Failed("the message has no text".into()));
             };
             let inbox = self.inbox(&conversation.id);
-            if !inbox.is_dir() {
+            if !joined(&inbox) {
                 return Sent::Refused(Limit::Unreachable(NOT_JOINED.into()));
             }
+            let n = SENT.fetch_add(1, Ordering::Relaxed);
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_nanos());
-            match Files::replace(&inbox.join(format!("{nanos:040}.msg")), text.as_bytes()) {
+            match Files::replace(&inbox.join(format!("{nanos:040}-{n}.msg")), text.as_bytes()) {
                 Ok(()) => Sent::Accepted,
                 Err(error) => Sent::Refused(Limit::Failed(format!("the inbox: {error}"))),
             }
@@ -200,7 +222,7 @@ impl Harness for Sessions {
     fn state<'a>(&'a self, conversation: &'a Conversation) -> BoxFuture<'a, State> {
         Box::pin(async move {
             let mut state = self.watch(&conversation.id).state();
-            if !self.inbox(&conversation.id).is_dir() {
+            if !joined(&self.inbox(&conversation.id)) {
                 state.inbound = Inbound::Blocked(Limit::Unreachable(NOT_JOINED.into()));
             }
             state
@@ -538,6 +560,16 @@ mod tests {
         Files::ensure_private_dir(&inbox_dir(&profile)).unwrap();
         Files::ensure_private_dir(&inbox).unwrap();
         assert_eq!(sessions.send(&conversation, &message).await, Sent::Accepted);
-        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 1);
+        assert_eq!(sessions.send(&conversation, &message).await, Sent::Accepted);
+        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 2);
+        // A killed Pi stops touching its inbox: the session is not reachable any more.
+        fs::File::open(&inbox)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(10))
+            .unwrap();
+        assert!(matches!(
+            sessions.send(&conversation, &message).await,
+            Sent::Refused(Limit::Unreachable(_))
+        ));
     }
 }

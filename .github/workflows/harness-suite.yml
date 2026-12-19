@@ -44,4 +44,7 @@ jobs:
           version=$(sed -n 's/^pub(crate) const CLAUDE_CODE_VERSION: &str = "\([^"]*\)".*/\1/p' xtask/src/e2e.rs)
           test -n "$version"
           npm install --global "@anthropic-ai/claude-code@$version"
+      - name: Pi, as tested
+        shell: bash
+        run: npm install --global "@earendil-works/pi-coding-agent@1.10.0"
       - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1
