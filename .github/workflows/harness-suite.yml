@@ -44,10 +44,6 @@ jobs:
           version=$(sed -n 's/^pub(crate) const CLAUDE_CODE_VERSION: &str = "\([^"]*\)".*/\1/p' xtask/src/e2e.rs)
           test -n "$version"
           npm install --global "@anthropic-ai/claude-code@$version"
-<<<<<<< HEAD
       - name: OpenCode 2, as pinned for the suite
         run: npm install --prefix target/opencode @opencode/cli@2.6.1
-      - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture
-=======
       - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1
->>>>>>> origin/test/harness-roundtrip-suite
