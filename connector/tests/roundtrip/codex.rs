@@ -1,7 +1,7 @@
 //! Codex: a thread hosted by the shared local app-server daemon (`codex app-server daemon start`), the process every
 //! plain `codex` session runs on since 0.157 and the one the connector steers and queues into. The thread is made and
 //! given its first turn over the daemon's control socket, with the connector's own client of it
-//! (`adapters::codex::steer`); no terminal is needed.
+//! (`adapters::codex::request`); no terminal is needed.
 //! The model API is the mock's Responses endpoint, set as Codex's only provider in its private home.
 //!
 //! Unix only: Codex documents no daemon endpoint on Windows, so there the connector can only `codex queue` into a
@@ -13,7 +13,7 @@
 use super::driver::{World, MODEL};
 use super::support::{alive, kill, read_json};
 use serde_json::json;
-use sidevoice_connector::adapters::codex::steer::{notify, request};
+use sidevoice_connector::adapters::codex::{notify, request};
 use sidevoice_connector::platform::foreign::{Foreign, Foreigners};
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -55,9 +55,7 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
         String::from_utf8_lossy(&started.stderr)
     );
 
-    // A long path is a symlink to the real socket, which the connector's client does not follow: the real one is named.
-    let socket = std::fs::canonicalize(home.join("app-server-control/app-server-control.sock"))
-        .expect("the Codex daemon's socket");
+    let socket = home.join("app-server-control/app-server-control.sock");
     let cwd = world.profile.root.clone();
     let thread = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -134,15 +132,33 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         let files = ["daemon.pid", "daemon-updater.pid"]
             .map(|name| self.home.join("app-server-daemon").join(name));
-        let pids: Vec<u64> = files
-            .iter()
-            .filter_map(|file| read_json(file)?["pid"].as_u64())
-            .collect();
+        let recorded: Vec<_> = files.iter().filter_map(|file| read_json(file)).collect();
         if !self.run("stop").status.success() {
             eprintln!("codex app-server daemon stop failed");
         }
-        for pid in pids.into_iter().filter(|pid| alive(*pid)) {
-            kill(pid);
+        for record in recorded.iter().filter(|record| is_still_it(record)) {
+            kill(record["pid"].as_u64().unwrap());
         }
     }
+}
+
+/// Whether the process a pid file records is still the one that wrote it, not a later one with the same pid: the file's
+/// `processIdentity` (the boot and the process's start, in clock ticks) is what `/proc` says of the pid now. Linux
+/// only: without `/proc` nothing is stopped by pid (`daemon stop` has already asked).
+fn is_still_it(record: &serde_json::Value) -> bool {
+    let (Some(pid), Some(boot), Some(start)) = (
+        record["pid"].as_u64(),
+        record["processIdentity"]["bootId"].as_str(),
+        record["processIdentity"]["startTicks"].as_u64(),
+    ) else {
+        return false;
+    };
+    let now_boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id");
+    // `/proc/<pid>/stat`: "pid (comm) state ...", whose comm may hold spaces and parentheses; the start is field 22.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let now_start = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(19))
+        .and_then(|ticks| ticks.parse::<u64>().ok());
+    now_boot.is_ok_and(|now| now.trim() == boot) && now_start == Some(start) && alive(pid)
 }
