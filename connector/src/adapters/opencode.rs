@@ -9,10 +9,10 @@ use super::envelope;
 use super::harness::{
     Agent, CallContext, Conversation, Harness, Inbound, Limit, Model, Sent, State, Status,
 };
-use super::markers::{Marker, Root, Roots};
+use super::markers::{Marker, Root};
 use super::registration::{
-    installed, read_profile_file, AgentError, AgentHost, Entry, Launch, Manual, Programs,
-    Registered, Registration, RegistrationState,
+    installed, no_fallbacks, read_profile_file, AgentError, AgentHost, Entry, Launch, Manual,
+    Programs, Registered, Registration, RegistrationState,
 };
 use crate::platform::fs::{Files, Fs};
 use crate::platform::process::{Process, Processes};
@@ -91,26 +91,17 @@ impl Harness for Sessions {
         &OpenCode
     }
 
-    /// OpenCode 2 names the session in each tool call's `_meta`. A client that says it is OpenCode and is not 2 (its
-    /// version, or the `OPENCODE_PID` only 1 gives its servers) is told so, never taken for another agent.
+    /// OpenCode 2 names the session in each tool call's `_meta`, which alone proves version 2 (its MCP client may
+    /// announce "unknown" as version). One that announces 1.x is told so, never taken for another agent.
     fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
         if !is_client(call.client) {
             return Ok(None);
         }
-        let version = call
-            .client
-            .get("version")
-            .and_then(Value::as_str)
-            .map(|version| version.trim_start_matches('v'));
-        if version.is_some_and(|version| version.starts_with("1."))
-            || call.var("OPENCODE_PID").is_some()
-        {
+        let version = call.client.get("version").and_then(Value::as_str);
+        if version.is_some_and(|version| version.trim_start_matches('v').starts_with("1.")) {
             bail!(
                 "OpenCode 1 is not supported: Sidevoice joins OpenCode 2 (npm i -g @opencode/cli)"
             );
-        }
-        if !version.is_some_and(|version| version.starts_with("2.")) {
-            bail!("This OpenCode version is not supported: Sidevoice joins OpenCode 2 (npm i -g @opencode/cli)");
         }
         let session = call
             .meta
@@ -224,6 +215,15 @@ fn is_private_server(command: &str) -> bool {
     command.contains("serve --stdio")
 }
 
+/// One HTTP agent for every request to the service.
+static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(REQUEST_LIMIT))
+        .http_status_as_error(false)
+        .build()
+        .into()
+});
+
 /// The background service of OpenCode 2, as its `service.json` names it.
 struct Service {
     url: String,
@@ -256,11 +256,7 @@ impl Service {
             base64::engine::general_purpose::STANDARD.encode(format!("opencode:{}", self.password))
         );
         tokio::task::spawn_blocking(move || {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(REQUEST_LIMIT))
-                .http_status_as_error(false)
-                .build()
-                .into();
+            let agent = &*AGENT;
             let answer = match (method, body) {
                 ("POST", Some(body)) => agent
                     .post(&url)
@@ -292,17 +288,9 @@ impl Service {
 
 // ---- Registration ----
 
-/// Where OpenCode's CLI is outside PATH: its installer's directory.
-fn fallbacks(roots: &Roots) -> Vec<PathBuf> {
-    vec![roots
-        .home
-        .join(".opencode/bin")
-        .join(crate::platform::target::exe_name("opencode"))]
-}
-
 pub(crate) const PROGRAMS: Programs = Programs {
     names: &["opencode"],
-    fallbacks,
+    fallbacks: no_fallbacks,
     npm: None,
 };
 
@@ -560,26 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn opencode_1_is_unsupported_not_taken_for_another_agent() {
-        let none = |_: &str| None;
-        let pid = |name: &str| (name == "OPENCODE_PID").then(|| "42".to_owned());
-        let meta = json!({SESSION_META:"ses_abc123"});
-        for (client, env) in [
-            (
-                json!({"name":"opencode","version":"1.19.6"}),
-                &none as &(dyn Fn(&str) -> Option<String> + Sync),
-            ),
-            (json!({"name":"opencode","version":"2.6.1"}), &pid),
-        ] {
-            let error = sessions().identify(&call(&client, &meta, env)).unwrap_err();
-            assert!(
-                error.to_string().contains("OpenCode 1 is not supported"),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
     fn a_session_the_call_does_not_name_or_names_oddly_is_an_error() {
         let none = |_: &str| None;
         let client = json!({"name":"opencode","version":"2.6.1"});
@@ -596,20 +564,28 @@ mod tests {
     }
 
     #[test]
-    fn only_opencode_1_is_version_1() {
+    fn only_opencode_1_is_unsupported() {
         let none = |_: &str| None;
         let meta = json!({SESSION_META:"ses_abc123"});
-        for version in [
-            json!({"name":"opencode"}),
-            json!({"name":"opencode","version":"3.0.0"}),
-        ] {
+        for version in [json!("1.19.6"), json!("v1.0.0")] {
+            let client = json!({"name":"opencode","version":version});
             let error = sessions()
-                .identify(&call(&version, &meta, &none))
+                .identify(&call(&client, &meta, &none))
                 .unwrap_err();
             assert!(
-                error.to_string().contains("version is not supported"),
+                error.to_string().contains("OpenCode 1 is not supported"),
                 "{error}"
             );
+        }
+        // The session key proves version 2, whatever its client announces.
+        for client in [
+            json!({"name":"opencode"}),
+            json!({"name":"opencode","version":"unknown"}),
+        ] {
+            assert!(sessions()
+                .identify(&call(&client, &meta, &none))
+                .unwrap()
+                .is_some());
         }
     }
 
@@ -705,51 +681,10 @@ mod tests {
         ));
     }
 
-    /// A host that only has a profile and its own command.
-    struct Host(Profile);
-
-    impl AgentHost for Host {
-        fn profile(&self) -> &Profile {
-            &self.0
-        }
-        fn command(&self) -> &str {
-            "/nowhere/sidevoice"
-        }
-        fn args(&self) -> &[String] {
-            &[]
-        }
-        fn owns(&self, command: &str, args: &[String]) -> bool {
-            command == self.command() && args.is_empty()
-        }
-        fn mcp_env(&self) -> BTreeMap<String, String> {
-            BTreeMap::new()
-        }
-        fn find_program(&self, _: &Programs) -> Option<String> {
-            None
-        }
-        fn program(&self) -> Option<&str> {
-            None
-        }
-        fn run<'a>(
-            &'a self,
-            _: &'a std::path::Path,
-            _: &'a str,
-            _: Vec<String>,
-        ) -> BoxFuture<
-            'a,
-            Result<super::super::registration::CliOutput, super::super::registration::CliError>,
-        > {
-            panic!("the CLI was asked")
-        }
-        fn live(&self) -> Result<(), AgentError> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn the_entry_is_kept_edited_and_removed_without_touching_the_rest() {
         let scratch = crate::test_support::temp_dir("opencode-config");
-        let host = Host(Profile::for_test(
+        let host = super::super::registration::TestHost(Profile::for_test(
             scratch.path(),
             &super::super::Registry::homes(),
         ));

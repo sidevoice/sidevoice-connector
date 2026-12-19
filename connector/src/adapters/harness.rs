@@ -318,6 +318,11 @@ impl Registry {
         (super::cursor::is_cursor_client(client) && super::cursor::is_editor(client_capabilities))
             || super::opencode::is_client(client)
     }
+
+    /// Whether the MCP client names the calling chat in every call, so a call that names no conversation is that chat.
+    pub fn names_each_call(client: &Value) -> bool {
+        super::opencode::is_client(client)
+    }
 }
 
 #[cfg(test)]

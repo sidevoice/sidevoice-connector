@@ -336,48 +336,10 @@ fn inbound_warning(profile: &Profile) -> Option<Warning> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::registration::{CliError, CliOutput};
+    use crate::adapters::registration::TestHost as Host;
     use crate::platform::fs::TestFiles;
     use crate::platform::fs::{Files, Fs};
     use serde_json::json;
-
-    /// A host with no CLI to run: a state judged here never needs one.
-    struct Host(Profile);
-
-    impl AgentHost for Host {
-        fn profile(&self) -> &Profile {
-            &self.0
-        }
-        fn command(&self) -> &str {
-            "/nowhere/sidevoice"
-        }
-        fn args(&self) -> &[String] {
-            &[]
-        }
-        fn owns(&self, command: &str, args: &[String]) -> bool {
-            command == self.command() && args.is_empty()
-        }
-        fn mcp_env(&self) -> BTreeMap<String, String> {
-            BTreeMap::new()
-        }
-        fn find_program(&self, _: &Programs) -> Option<String> {
-            None
-        }
-        fn program(&self) -> Option<&str> {
-            None
-        }
-        fn run<'a>(
-            &'a self,
-            _cwd: &'a Path,
-            _binary: &'a str,
-            _args: Vec<String>,
-        ) -> BoxFuture<'a, Result<CliOutput, CliError>> {
-            panic!("the CLI was asked")
-        }
-        fn live(&self) -> Result<(), AgentError> {
-            Ok(())
-        }
-    }
 
     /// A profile whose Claude home is `home/.claude` (left to the default) or its own directory (`set`), created
     /// only when `exists`; and the user configuration file Claude Code reads there.

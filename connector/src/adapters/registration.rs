@@ -503,6 +503,46 @@ pub fn read_profile_file(path: &Path, limit: u64) -> anyhow::Result<String> {
     String::from_utf8(bytes).context("profile file is not UTF-8")
 }
 
+/// A host with only a profile and its own command, for tests of state judged without a CLI.
+#[cfg(test)]
+pub(crate) struct TestHost(pub Profile);
+
+#[cfg(test)]
+impl AgentHost for TestHost {
+    fn profile(&self) -> &Profile {
+        &self.0
+    }
+    fn command(&self) -> &str {
+        "/nowhere/sidevoice"
+    }
+    fn args(&self) -> &[String] {
+        &[]
+    }
+    fn owns(&self, command: &str, args: &[String]) -> bool {
+        command == self.command() && args.is_empty()
+    }
+    fn mcp_env(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+    fn find_program(&self, _: &Programs) -> Option<String> {
+        None
+    }
+    fn program(&self) -> Option<&str> {
+        None
+    }
+    fn run<'a>(
+        &'a self,
+        _cwd: &'a Path,
+        _binary: &'a str,
+        _args: Vec<String>,
+    ) -> BoxFuture<'a, Result<CliOutput, CliError>> {
+        panic!("the CLI was asked")
+    }
+    fn live(&self) -> Result<(), AgentError> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
