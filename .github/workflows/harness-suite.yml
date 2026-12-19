@@ -53,4 +53,6 @@ jobs:
           set -euo pipefail
           if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get install -y tmux; fi
           curl -fsSL https://x.ai/cli/unified/install.sh | bash -s 2.0.25
+      - name: OpenClaw, as pinned for the suite
+        run: npm install --global openclaw@2026.12.15 --allow-scripts=openclaw
       - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1
