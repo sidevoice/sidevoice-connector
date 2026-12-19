@@ -42,8 +42,8 @@ pub trait Foreign {
     /// conversion [`Foreign::connect`] uses (`interprocess`'s), so what passes here is what it can open.
     fn check(route: &OsStr) -> io::Result<()>;
 
-    /// Whether the endpoint `route` names, connected as `stream`, is served by this user. Unix: the file at `route`,
-    /// judged itself (no link followed), is a socket this user owns, and the connection's peer credentials
+    /// Whether the endpoint `route` names, connected as `stream`, is served by this user. Unix: the file at `route` (a link is followed:
+    /// the link and its target both) is a socket this user owns, and the connection's peer credentials
     /// (`SO_PEERCRED` / `LOCAL_PEERCRED`) are this user's effective uid. Windows: the pipe's server process
     /// (`GetNamedPipeServerProcessId`) is a live process of this user's (its token's SID).
     fn served_by_this_user(route: &OsStr, stream: &ForeignStream) -> io::Result<bool>;
