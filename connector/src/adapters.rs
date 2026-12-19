@@ -2,6 +2,7 @@
 pub mod bench;
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 pub mod cursor;
 mod harness;
 pub mod health;
@@ -75,7 +76,8 @@ pub(crate) fn prepare_pull_page(result: &mut Value, after: u64) -> Result<()> {
 }
 
 /// The agents whose conversations Sidevoice joins.
-pub const SUPPORTED: &str = "Claude Code, Codex (the CLI and the desktop app) and Cursor";
+pub const SUPPORTED: &str =
+    "Claude Code, Codex (the CLI and the desktop app), Cursor and GitHub Copilot CLI";
 
 /// Why a call could not be tied to a conversation, naming the agent that made it (from its MCP client info), and
 /// which agents Sidevoice joins.
@@ -91,6 +93,8 @@ pub fn unidentified(client: Option<&Value>) -> String {
         .filter(|version| !version.is_empty());
     let agent = if name.contains("claude") {
         Some("Claude Code")
+    } else if name.contains("copilot") {
+        Some("GitHub Copilot CLI")
     } else if name.contains("codex") {
         Some("Codex")
     } else if client.is_some_and(cursor::is_cursor_client) {
@@ -465,7 +469,7 @@ mod tests {
         );
         assert!(unidentified(None).contains("the agent did not say who it is"));
         for text in [codex, other] {
-            assert!(text.ends_with("Sidevoice joins conversations of Claude Code, Codex (the CLI and the desktop app) and Cursor."), "{text}");
+            assert!(text.ends_with("Sidevoice joins conversations of Claude Code, Codex (the CLI and the desktop app), Cursor and GitHub Copilot CLI."), "{text}");
             assert!(!text.contains("SIDEVOICE_"), "{text}");
         }
     }

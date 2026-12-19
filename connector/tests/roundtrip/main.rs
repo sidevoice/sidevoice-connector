@@ -19,6 +19,7 @@ mod support;
 
 mod claude;
 mod codex;
+mod copilot;
 mod driver;
 mod mock;
 
@@ -33,4 +34,11 @@ fn claude_code() {
 #[ignore = "needs the pinned core and a Codex CLI: see the header"]
 fn codex() {
     driver::run("codex", codex::join);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs the pinned core and a Copilot CLI: see the header"]
+fn copilot() {
+    driver::run("copilot", copilot::join);
 }

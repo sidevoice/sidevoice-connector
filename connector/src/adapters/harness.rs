@@ -256,6 +256,8 @@ impl Registry {
     pub fn standard(profile: &Profile) -> Self {
         Self::new(vec![
             Arc::new(super::cursor::Chats::default()),
+            // Its client name is its own: ahead of the agents whose environment it may have inherited.
+            Arc::new(super::copilot::Sessions::new(profile.clone())),
             Arc::new(super::claude::Sessions::default()),
             Arc::new(super::codex::Threads::new(profile.clone())),
         ])
@@ -292,10 +294,14 @@ impl Registry {
 
     /// The directories the agents keep, named by environment variables: what the profile resolves for them.
     pub fn homes() -> Vec<AgentHome> {
-        [super::claude::HOME, super::codex::HOME]
-            .into_iter()
-            .chain(super::cursor::HOMES)
-            .collect()
+        [
+            super::claude::HOME,
+            super::codex::HOME,
+            super::copilot::HOME,
+        ]
+        .into_iter()
+        .chain(super::cursor::HOMES)
+        .collect()
     }
 
     /// A harness whose registration edits the agent's file, so it connects without its CLI: for tests.
