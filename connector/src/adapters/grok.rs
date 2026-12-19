@@ -71,6 +71,58 @@ pub fn listen_route(args: &[String], home: &Path) -> Option<OsString> {
         .then(|| path.into())
 }
 
+/// Every directory of Grok's `home` that a desktop agent-host daemon keeps its files in: `agent-host-daemon`,
+/// `agent-host-daemon-<channel>`, and the `backends/*` of each.
+fn daemon_roots(home: &Path) -> Vec<PathBuf> {
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let mut roots = Vec::new();
+    for root in children(home).into_iter().filter(|path| {
+        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+            name == "agent-host-daemon" || name.starts_with("agent-host-daemon-")
+        })
+    }) {
+        roots.extend(children(&root.join("backends")));
+        roots.push(root);
+    }
+    roots
+}
+
+/// The process a daemon root says is serving it: the first field of `molten-daemon.pid` (`<pid> <start time>`), else
+/// the `pid` of `daemon.json`.
+fn root_pid(root: &Path) -> Option<u32> {
+    std::fs::read_to_string(root.join("molten-daemon.pid"))
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse().ok())
+        .or_else(|| {
+            let text = std::fs::read_to_string(root.join("daemon.json")).ok()?;
+            u32::try_from(serde_json::from_str::<Value>(&text).ok()?["pid"].as_u64()?).ok()
+        })
+}
+
+/// The socket of the desktop app's agent-host daemon, process `pid`. The daemon renames its process title (to
+/// `grok-agents`), so its command line names no endpoint; the root it keeps its files in says which process it is.
+/// Unix only: the Windows pipe name (`grok-build-desktop-<user>-<hash of the root>`) is not verified against a real
+/// install, so there a desktop daemon is not found.
+pub fn desktop_route(pid: u32, home: &Path) -> Option<OsString> {
+    if !cfg!(unix) {
+        return None;
+    }
+    daemon_roots(home)
+        .into_iter()
+        .filter(|root| root_pid(root) == Some(pid))
+        .map(|root| root.join("daemon.sock"))
+        .find(|socket| socket.exists())
+        .map(Into::into)
+}
+
+
 /// One call of the daemon's service: its answer, or why there is none.
 pub async fn call(route: &OsString, method: &str, request: &Value) -> Result<Value> {
     tokio::time::timeout(TIMEOUT, async {
@@ -214,5 +266,54 @@ mod tests {
         let cursor =
             words("node agent-host/daemon.cjs --listen unix:///h/.cursor-agents/daemon.sock");
         assert_eq!(listen_route(&cursor, home), None);
+    }
+
+    /// A daemon root as the desktop app leaves it: `daemon.sock` and the pid file.
+    #[cfg(unix)]
+    fn daemon_root(home: &Path, name: &str, pid_file: Option<&str>, json_pid: Option<u32>) {
+        let root = home.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("daemon.sock"), "").unwrap();
+        if let Some(text) = pid_file {
+            std::fs::write(root.join("molten-daemon.pid"), text).unwrap();
+        }
+        if let Some(pid) = json_pid {
+            std::fs::write(root.join("daemon.json"), format!(r#"{{"pid":{pid}}}"#)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_desktop_daemon_is_found_by_the_pid_its_root_names() {
+        let home = crate::test_support::temp_dir("grok-desktop");
+        let home = home.path();
+        daemon_root(home, "agent-host-daemon", Some("73669 Sat Dec 19 15:43:31 2026"), Some(1));
+        daemon_root(home, "agent-host-daemon-nightly", Some("200 x"), None);
+        daemon_root(home, "agent-host-daemon-dev/backends/0123456789abcdef", None, Some(300));
+        daemon_root(home, "unrelated", Some("400 x"), None);
+        let socket = |pid| desktop_route(pid, home);
+        // The pid file wins over daemon.json, which may be stale.
+        assert_eq!(socket(73669), Some(home.join("agent-host-daemon/daemon.sock").into()));
+        assert_eq!(socket(1), None);
+        assert_eq!(socket(200), Some(home.join("agent-host-daemon-nightly/daemon.sock").into()));
+        assert_eq!(
+            socket(300),
+            Some(home.join("agent-host-daemon-dev/backends/0123456789abcdef/daemon.sock").into())
+        );
+        assert_eq!(socket(400), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_root_naming_the_pid_or_no_socket_is_no_desktop_daemon() {
+        let home = crate::test_support::temp_dir("grok-desktop-none");
+        let home = home.path();
+        assert_eq!(desktop_route(5, home), None);
+        daemon_root(home, "agent-host-daemon", Some("6 x"), None);
+        assert_eq!(desktop_route(5, home), None);
+        std::fs::remove_file(home.join("agent-host-daemon/daemon.sock")).unwrap();
+        assert_eq!(desktop_route(6, home), None);
+        std::fs::write(home.join("agent-host-daemon/molten-daemon.pid"), "garbage").unwrap();
+        assert_eq!(desktop_route(6, home), None);
     }
 }

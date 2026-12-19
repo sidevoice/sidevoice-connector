@@ -2,7 +2,7 @@
 //! started this MCP server, reached with the daemon's `SendMessage` (idle or busy; a busy one is queued), and followed
 //! through its `ListSessions` and `ListQueuedTurns`.
 
-use super::{call, canonical, delivery, listen_route, sessions, HOME};
+use super::{call, canonical, delivery, desktop_route, listen_route, sessions, HOME};
 use crate::adapters::envelope;
 use crate::adapters::client_name;
 use crate::adapters::harness::{
@@ -41,7 +41,9 @@ impl Sessions {
 
 /// The endpoint the Grok agent-host daemon `pid` listens at, when `pid` is one of this user's.
 fn route_of(pid: u32, home: &Path) -> Option<OsString> {
-    listen_route(&Processes::arguments(pid)?, home)
+    Processes::arguments(pid)
+        .and_then(|args| listen_route(&args, home))
+        .or_else(|| desktop_route(pid, home))
 }
 
 /// The agent-host daemon that started this process, and where it listens: the parent of every MCP server of Grok, the
@@ -77,7 +79,8 @@ pub(crate) fn is_client(client: &Value) -> bool {
             .and_then(Processes::arguments)
             .is_some_and(|args| {
                 let has = |word: &str| args.iter().any(|arg| arg.to_ascii_lowercase().contains(word));
-                has("agent-host") && has("grok")
+                // The CLI's daemon names itself `agent-host`; the desktop's renames its process title to `grok-agents`.
+                has("grok") && has("agent")
             })
 }
 
