@@ -141,11 +141,14 @@ impl World {
 
     /// Injects "Reply with <token> via voice_say" and waits for the token to come back as the agent's `voice_say`,
     /// for the conversation to have gone working and idle, and for the core to have the message marked read.
-    /// Returns whether the connector accepted the delivery while a turn was running that had not said `SLOW-step` yet.
+    /// Returns whether the connector accepted the delivery while a turn was running that had not said `SLOW-step` yet,
+    /// and the token came back in that turn: the conversation never went idle in between.
     fn round_trip(&self, thread: &str, token: &str) -> bool {
         let id = self.speak(thread, &format!("Reply with {token} via voice_say"));
         let mut working = Vec::new();
         let mut mid_turn = None;
+        // Where `working` stood when the delivery was accepted, and when the token first came back.
+        let (mut accepted_at, mut said_at) = (0, None);
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             if let Some(now) = self
@@ -163,26 +166,41 @@ impl World {
                     })
                 });
                 if accepted {
+                    accepted_at = working.len().saturating_sub(1);
                     mid_turn = Some(
                         working.last() == Some(&true)
                             && self.row(thread, "assistant", "SLOW-step").is_none(),
                     );
                 }
             }
-            if self.row(thread, "assistant", token).is_some() && working.ends_with(&[true, false]) {
+            if said_at.is_none() && self.row(thread, "assistant", token).is_some() {
+                said_at = Some(working.len());
+            }
+            if said_at.is_some() && working.ends_with(&[true, false]) {
                 break;
             }
             assert!(
                 Instant::now() < deadline,
                 "the token {token} never came back; working: {working:?}"
             );
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(25));
         }
         let delivered = self
             .row(thread, "user", token)
             .expect("the delivered message is in the core's history");
         assert_eq!(delivered["status"], "read", "{delivered}");
+        // Taken into the running turn, not queued behind it: the connector says which route a message took (Codex: steer,
+        // or queue for the next turn), and the conversation never went idle between acceptance and the token (a gap
+        // shorter than the polling, a few tens of ms, would not be seen).
+        let said_at = said_at.expect("the token came back");
+        let log =
+            std::fs::read_to_string(self.profile.data().join("connector.log")).unwrap_or_default();
+        let queued = log
+            .lines()
+            .any(|line| line.contains(&id) && line.contains("route=\"queue"));
         mid_turn.expect("the connector accepted the delivery")
+            && !queued
+            && working[accepted_at..said_at].iter().all(|working| *working)
     }
 }
 
@@ -219,7 +237,8 @@ pub fn run(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
     world.round_trip(&thread, &token());
 
     // Injection while busy: a long turn is running when the second message arrives, and the connector accepts it
-    // into that turn, before the turn's step.
+    // into that turn, before the turn's step. The step itself is not awaited: Codex drops the in-flight answer a
+    // steered message overtakes.
     world.speak(&thread, "SLOW work");
     until("the connector reports it working", 60, || {
         world.working(&thread)?.then_some(())
@@ -228,9 +247,6 @@ pub fn run(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
         world.round_trip(&thread, &token()),
         "the delivery was not accepted into the running turn"
     );
-    until("the slow turn's step", 60, || {
-        world.row(&thread, "assistant", "SLOW-step")
-    });
 
     // Model: the connector reports the one the CLI was told to run.
     let engine = until("the connector reports the model", 30, || {

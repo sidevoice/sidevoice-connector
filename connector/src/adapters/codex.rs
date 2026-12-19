@@ -5,7 +5,10 @@ mod registration;
 #[cfg(any(test, feature = "testbench"))]
 pub(crate) use registration::PROGRAMS;
 mod rollout;
-pub mod steer;
+pub(crate) mod steer;
+// What the round-trip suite (tests/roundtrip) speaks to the daemon with, to make a thread: not the connector's API.
+#[cfg(any(feature = "test-support", feature = "testbench"))]
+pub use steer::{notify, request};
 
 pub use harness::Threads;
 #[cfg(test)]
