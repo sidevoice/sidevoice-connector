@@ -410,7 +410,7 @@ async fn agents_command(
             .find(|row| row["id"] == id)
             .and_then(|row| row["label"].as_str())
             .map(str::to_owned)
-            .unwrap_or_else(|| messages::message(&format!("harness.{id}"), &json!({})))
+            .unwrap_or_else(|| adapters::display_name(id).to_owned())
     };
     // What a check found, for a connected agent: `, working` or `, not starting: <why>`.
     let health = |row: &Value| match row["health"]["state"].as_str() {

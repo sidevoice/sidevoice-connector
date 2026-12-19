@@ -99,7 +99,7 @@ impl Chats {
 
 impl Harness for Chats {
     fn id(&self) -> &'static str {
-        "cursor"
+        super::ADAPTER.id
     }
 
     fn registration(&self) -> &dyn Registration {
