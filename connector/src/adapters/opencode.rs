@@ -11,10 +11,11 @@ use super::harness::{
 };
 use super::markers::{Marker, Root};
 use super::registration::{
-    installed, no_fallbacks, read_profile_file, AgentError, AgentHost, Entry, Launch, Manual,
+    installed, read_profile_file, AgentError, AgentHost, Entry, Launch, Manual,
     Programs, Registered, Registration, RegistrationState,
 };
 use crate::platform::fs::{Files, Fs};
+use crate::platform::target;
 use crate::platform::process::{Process, Processes};
 use crate::profile::{AgentHome, HomeDefault, Profile};
 use anyhow::{bail, Context, Result};
@@ -304,14 +305,59 @@ impl Service {
 
 // ---- Registration ----
 
+/// Where OpenCode's CLI is: `opencode` on the person's PATH, else where its installers put it (the install script's
+/// `~/.opencode/bin`, Bun's global bin, `~/.local/bin`), as the desktop app itself looks for it.
 pub(crate) const PROGRAMS: Programs = Programs {
     names: &["opencode"],
-    fallbacks: no_fallbacks,
+    fallbacks: |roots| {
+        let exe = target::exe_name("opencode");
+        [".opencode/bin", ".bun/bin", ".local/bin"]
+            .map(|dir| roots.home.join(dir).join(&exe))
+            .into()
+    },
     npm: None,
 };
 
-/// Where OpenCode keeps its data, on every OS (below `HOME`).
+/// Where OpenCode keeps its data, on every OS (below `HOME`), and the desktop app's bundles on macOS, by channel: the
+/// app bundles its own CLI and starts the service from it, so a Mac with only the app has no other trace before its
+/// first run.
 const MARKERS: &[Marker] = &[
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Absolute,
+        path: "/Applications/OpenCode.app",
+    },
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Absolute,
+        path: "/Applications/OpenCode Dev.app",
+    },
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Absolute,
+        path: "/Applications/OpenCode (Rune) Beta.app",
+    },
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Home,
+        path: "Applications/OpenCode.app",
+    },
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Home,
+        path: "Applications/OpenCode Dev.app",
+    },
+    Marker {
+        os: "macos",
+        kind: "app_bundle",
+        root: Root::Home,
+        path: "Applications/OpenCode (Rune) Beta.app",
+    },
     Marker {
         os: "linux",
         kind: "data_dir",
@@ -523,6 +569,29 @@ impl Registration for OpenCode {
 
 #[cfg(test)]
 mod tests {
+    /// A CLI the person's PATH does not name is found where OpenCode's installers put it.
+    #[test]
+    fn the_cli_is_found_where_its_installers_put_it() {
+        use crate::platform::fs::Create;
+        let scratch = crate::test_support::temp_dir("opencode-cli");
+        let roots = super::super::markers::Roots {
+            home: scratch.path().join("home"),
+            local_app_data: None,
+            program_files: None,
+        };
+        assert_eq!(crate::agents::find_binary(&PROGRAMS, None, &roots), None);
+        let installed = roots
+            .home
+            .join(".opencode/bin")
+            .join(target::exe_name("opencode"));
+        Files::ensure_private_dir(installed.parent().unwrap()).unwrap();
+        Files::open_private(&installed, Create::NewProgram).unwrap();
+        assert_eq!(
+            crate::agents::find_binary(&PROGRAMS, None, &roots).as_deref(),
+            installed.to_str()
+        );
+    }
+
     use super::*;
 
     fn call<'a>(
