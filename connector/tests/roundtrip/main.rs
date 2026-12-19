@@ -20,6 +20,7 @@ mod support;
 
 mod claude;
 mod codex;
+mod copilot;
 mod driver;
 mod grok;
 mod mock;
