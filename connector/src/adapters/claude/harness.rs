@@ -52,7 +52,7 @@ impl Sessions {
 
 impl Harness for Sessions {
     fn id(&self) -> &'static str {
-        "claude"
+        super::ADAPTER.id
     }
 
     fn registration(&self) -> &dyn Registration {
