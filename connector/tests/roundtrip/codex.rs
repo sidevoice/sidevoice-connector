@@ -10,7 +10,7 @@
 //! `SIDEVOICE_TEST_CODEX`: the `codex` program (default: `target/codex` as `cargo xtask codex` leaves it, else `PATH`).
 #![cfg(unix)]
 
-use super::driver::{World, MODEL};
+use super::driver::{self, World, MODEL};
 use super::support::{alive, kill, read_json};
 use serde_json::json;
 use sidevoice_connector::adapters::codex::{notify, request};
@@ -161,4 +161,10 @@ fn is_still_it(record: &serde_json::Value) -> bool {
         .and_then(|(_, rest)| rest.split_whitespace().nth(19))
         .and_then(|ticks| ticks.parse::<u64>().ok());
     now_boot.is_ok_and(|now| now.trim() == boot) && now_start == Some(start) && alive(pid)
+}
+
+#[test]
+#[ignore = "needs the pinned core and a Codex CLI: see the header of main.rs"]
+fn codex() {
+    driver::run("codex", join);
 }

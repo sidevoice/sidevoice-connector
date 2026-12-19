@@ -11,8 +11,9 @@
 //! cargo test -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! A new harness: one module with a `join` function (see [`driver::run`]), and one test below. Its CLI's
-//! model API is one the mock already speaks (`mock.rs`), or one more `parse_*`/`render_*` there.
+//! A new harness: its own file (its `join` function and its `#[test]`, see [`driver::run`]) and one `mod` line below. Its
+//! CLI's model API is one the mock already speaks; what is particular to its agent goes in its file, through the mock's
+//! hooks (`mock.rs`). Only a new model wire API is an edit to `mock.rs`.
 #![allow(clippy::disallowed_macros)] // test output is not logging
 #[path = "../support/mod.rs"]
 mod support;
@@ -22,28 +23,3 @@ mod codex;
 mod driver;
 mod mock;
 mod opencode;
-
-#[test]
-#[ignore = "needs the pinned core and a Claude Code CLI: see the header"]
-fn claude_code() {
-    driver::run("claude", claude::join);
-}
-
-#[cfg(unix)]
-#[test]
-#[ignore = "needs the pinned core and a Codex CLI: see the header"]
-fn codex() {
-    driver::run("codex", codex::join);
-}
-
-#[test]
-#[ignore = "needs the pinned core and an OpenCode 2 CLI (`@opencode/cli`): see the header"]
-fn opencode() {
-    driver::run("opencode", opencode::join);
-}
-
-#[test]
-#[ignore = "needs the pinned core and an OpenCode 2 CLI (`@opencode/cli`): see the header"]
-fn opencode_busy_steer() {
-    opencode::busy_steer();
-}
