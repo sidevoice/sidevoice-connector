@@ -4,6 +4,7 @@
 
 use super::{call, canonical, delivery, listen_route, sessions, HOME};
 use crate::adapters::envelope;
+use crate::adapters::client_name;
 use crate::adapters::harness::{
     Agent, CallContext, Conversation, Harness, Inbound, Limit, Model, Sent, State, Status,
 };
@@ -68,8 +69,20 @@ fn window(home: &Path, daemon: u32) -> Option<String> {
     window_session(home, Processes::parent(daemon)?)
 }
 
+/// Whether an MCP client is Grok's. Its client says "Cursor", so the daemon that started this server tells: Grok's own
+/// (the same program as Cursor's) has Grok in its command line. `identify` then checks where it listens.
+pub(crate) fn is_client(client: &Value) -> bool {
+    client_name(client).starts_with("cursor")
+        && Processes::parent(std::process::id())
+            .and_then(Processes::arguments)
+            .is_some_and(|args| {
+                let has = |word: &str| args.iter().any(|arg| arg.to_ascii_lowercase().contains(word));
+                has("agent-host") && has("grok")
+            })
+}
+
 /// Whether this process is the MCP server of one CLI window, which serves one conversation.
-pub(crate) fn served_by_window(profile: &Profile) -> bool {
+fn served_by_window(profile: &Profile) -> bool {
     let home = profile.agent_home(HOME.var);
     daemon(home).is_some_and(|(daemon, _)| window(home, daemon).is_some())
 }
@@ -121,7 +134,12 @@ fn running_in(listed: &[Value], cwd: &Path) -> Result<String> {
 
 impl Harness for Sessions {
     fn id(&self) -> &'static str {
-        "grok"
+        super::ADAPTER.id
+    }
+
+    /// A CLI window's own server serves one conversation, whatever its client says it is (it says "Cursor").
+    fn hosts_several_chats(&self, _client: &Value, _client_capabilities: &Value) -> Option<bool> {
+        served_by_window(&self.profile).then_some(false)
     }
 
     fn registration(&self) -> &dyn Registration {
@@ -131,7 +149,11 @@ impl Harness for Sessions {
     /// Grok's MCP servers are children of its agent-host daemon (its MCP client says "Cursor", so that says nothing).
     /// A CLI window's own daemon is the child of the window, which `active_sessions.json` names the session of; else
     /// it is the session running a turn in this server's folder.
-    fn identify(&self, _: &CallContext) -> Result<Option<Conversation>> {
+    fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
+        // Only a join names a conversation: a later call is the binding's.
+        if call.tool.is_some_and(|tool| tool != "voice_connect") {
+            return Ok(None);
+        }
         let home = self.profile.agent_home(HOME.var);
         let Some((daemon, route)) = daemon(home) else {
             return Ok(None);

@@ -5,7 +5,6 @@
 mod harness;
 mod registration;
 
-pub(crate) use harness::served_by_window;
 pub use harness::Sessions;
 
 use crate::platform::foreign::{Foreign, Foreigners};
@@ -16,6 +15,19 @@ use std::ffi::OsString;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Grok Build 2.0, as the adapters' module root lists it. Its MCP client calls itself Cursor: it is Grok's when the
+/// daemon that started this server is Grok's (see [`harness::is_client`]). Listed before Cursor, whose answer to
+/// "several chats?" it must precede.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "grok",
+    display_name: "Grok Build",
+    is_client: harness::is_client,
+    homes: &[HOME],
+    programs: &registration::PROGRAMS,
+    private_id_prefixes: &[],
+    build: |profile| std::sync::Arc::new(Sessions::new(profile.clone())),
+};
 
 /// Grok Build 2.0, the CLI and the Agents Window, as Sidevoice is installed in it (its
 /// [`Registration`](super::registration::Registration)).

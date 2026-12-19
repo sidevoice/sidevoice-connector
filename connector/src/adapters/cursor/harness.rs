@@ -99,16 +99,22 @@ impl Chats {
 
 impl Harness for Chats {
     fn id(&self) -> &'static str {
-        "cursor"
+        super::ADAPTER.id
     }
 
     fn registration(&self) -> &dyn Registration {
         &super::Cursor
     }
 
+    /// Cursor's editor serves the chats of a window through one server; its CLI, one chat.
+    fn hosts_several_chats(&self, client: &Value, client_capabilities: &Value) -> Option<bool> {
+        is_cursor_client(client).then(|| is_editor(client_capabilities))
+    }
+
     /// Cursor names itself in its MCP client info. Its editor declares MCP Apps support, and each of its chats that
-    /// joins gets a conversation id of Sidevoice's own; a CLI chat is the chat database `cursor-agent` has open. A
-    /// chat that names its own conversation and HTTP endpoint is the generic one's.
+    /// joins gets a conversation id of Sidevoice's own (so no other tool call can tell which chat it is); a CLI chat is
+    /// the chat database `cursor-agent` has open. A chat that names its own conversation and HTTP endpoint is the
+    /// generic one's.
     fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
         if !is_cursor_client(call.client)
             || (call.var("SIDEVOICE_THREAD").is_some() && call.var(ENDPOINT_VAR).is_some())
@@ -116,6 +122,9 @@ impl Harness for Chats {
             return Ok(None);
         }
         let id = if is_editor(call.client_capabilities) {
+            if call.tool.is_some_and(|tool| tool != "voice_connect") {
+                return Ok(None);
+            }
             format!("{EDITOR_PREFIX}{}", uuid::Uuid::new_v4())
         } else {
             match find_chat() {
@@ -428,9 +437,27 @@ mod tests {
                 meta: &json!({}),
                 client: &json!({"name":"cursor-vscode"}),
                 client_capabilities: &editor_caps(),
+                ..Default::default()
             })
             .unwrap()
             .unwrap()
+    }
+
+    /// An editor chat is told only at its join: any other tool call names no chat, rather than a new one.
+    #[test]
+    fn an_editor_chat_is_identified_only_by_its_join_call() {
+        let call = |tool| {
+            Chats::default()
+                .identify(&CallContext {
+                    client: &json!({"name":"cursor-vscode"}),
+                    client_capabilities: &editor_caps(),
+                    tool: Some(tool),
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        assert!(call("voice_connect").is_some());
+        assert_eq!(call("voice_status"), None);
     }
 
     /// A delivery can identify the editor chat while the periodic transcript scan sleeps.
@@ -523,6 +550,7 @@ mod tests {
                 meta: &json!({}),
                 client: &json!({"name":"cursor-vscode"}),
                 client_capabilities: &editor_caps(),
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(generic, None);

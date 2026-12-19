@@ -1,8 +1,9 @@
-//! The harness interface: what Sidevoice does with an agent's conversation. One implementation per agent (Claude
-//! Code, Codex, Cursor, …), found by its id; how each one does it (sockets, CLIs, transcripts, its own cache) stays
-//! inside it.
+//! The harness interface: what Sidevoice does with an agent's conversation. One implementation per agent, found by
+//! its id; how each one does it (sockets, CLIs, transcripts, its own cache) stays inside it. Each adapter declares
+//! itself with an [`Adapter`]. This interface names no agent: the adapters' module root is the one place that lists
+//! them.
 
-use super::registration::Registration;
+use super::registration::{Programs, Registration};
 use crate::profile::{AgentHome, Profile};
 use anyhow::Result;
 use futures_util::future::BoxFuture;
@@ -62,6 +63,25 @@ pub struct CallContext<'a> {
     pub client: &'a Value,
     /// The MCP client's capabilities, from `initialize`.
     pub client_capabilities: &'a Value,
+    /// The tool called (`voice_connect` when the call joins); `None` outside a tool call, at `initialize`.
+    pub tool: Option<&'a str>,
+}
+
+/// No environment, `null` for the rest, and no tool: what a fixture leaves unsaid.
+impl Default for CallContext<'_> {
+    fn default() -> Self {
+        static NULL: Value = Value::Null;
+        fn unset(_: &str) -> Option<String> {
+            None
+        }
+        Self {
+            env: &unset,
+            meta: &NULL,
+            client: &NULL,
+            client_capabilities: &NULL,
+            tool: None,
+        }
+    }
 }
 
 impl CallContext<'_> {
@@ -207,7 +227,7 @@ impl Limit {
 
 /// One agent: how Sidevoice is registered with it, and how its conversations are found, reached and followed.
 pub trait Harness: Send + Sync {
-    /// The id conversations and the agent list name it by (`claude`, `codex`, …).
+    /// The id conversations and the agent list name it by.
     fn id(&self) -> &'static str;
 
     /// Registering Sidevoice with the agent, and its state on this machine.
@@ -234,6 +254,41 @@ pub trait Harness: Send + Sync {
         conversation: &'a Conversation,
         ids: &'a [String],
     ) -> BoxFuture<'a, Vec<String>>;
+
+    /// Whether the MCP client (its `clientInfo` and capabilities) serves several of its chats through one server, so
+    /// a call that names no conversation may be any of them, and its conversations outlive the server. `None` when
+    /// the client is not this agent's, so the next harness is asked.
+    fn hosts_several_chats(&self, _client: &Value, _client_capabilities: &Value) -> Option<bool> {
+        None
+    }
+}
+
+/// What an adapter declares about itself, so that nothing outside its module names it: one `ADAPTER` per adapter
+/// module, listed once (`adapters!`) in the adapters' module root.
+pub struct Adapter {
+    /// Its harness's [`Harness::id`].
+    pub id: &'static str,
+    /// How people see the agent named: a proper noun, never translated.
+    pub display_name: &'static str,
+    /// Whether an MCP client's `clientInfo` is this agent's.
+    pub is_client: fn(&Value) -> bool,
+    /// The directories the agent keeps, named by environment variables: what the profile resolves for them.
+    pub homes: &'static [AgentHome],
+    /// Where the agent's CLIs are.
+    pub programs: &'static Programs,
+    /// Prefixes of its conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
+    pub private_id_prefixes: &'static [&'static str],
+    /// Its harness, for a profile.
+    pub build: fn(&Profile) -> Arc<dyn Harness>,
+}
+
+/// The name in an MCP client's `clientInfo`, lowercase; empty when it gives none.
+pub fn client_name(client: &Value) -> String {
+    client
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 /// The harnesses, by id. A conversation of an id none claims is served by the fallback, which has no way in of its
@@ -251,21 +306,18 @@ impl Registry {
         }
     }
 
-    /// The harnesses Sidevoice ships, in the order a call is identified: Grok first, since its MCP client calls itself
-    /// Cursor (and an error of its own stops the search); then Cursor, since a Cursor started from another agent's
-    /// terminal inherits that agent's environment.
-    pub fn standard(profile: &Profile) -> Self {
-        Self::new(vec![
-            Arc::new(super::grok::Sessions::new(profile.clone())),
-            Arc::new(super::cursor::Chats::default()),
-            Arc::new(super::claude::Sessions::default()),
-            Arc::new(super::codex::Threads::new(profile.clone())),
-        ])
-    }
-
-    /// The conversation `call` comes from, asking each harness in turn and the fallback last.
+    /// The conversation `call` comes from. A harness whose adapter takes the MCP client as its agent's
+    /// ([`Adapter::is_client`]) is the one asked, before anything an environment may have inherited: only when no
+    /// adapter takes the client is each harness asked, in turn. The fallback is asked last.
     pub fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
-        for harness in self.all() {
+        let takes_client = |harness: &&Arc<dyn Harness>| {
+            super::adapter(harness.id()).is_some_and(|adapter| (adapter.is_client)(call.client))
+        };
+        let mut asked: Vec<_> = self.harnesses.iter().filter(takes_client).collect();
+        if asked.is_empty() {
+            asked = self.harnesses.iter().collect();
+        }
+        for harness in asked.into_iter().chain([&self.fallback]) {
             if let Some(conversation) = harness.identify(call)? {
                 return Ok(Some(conversation));
             }
@@ -278,10 +330,6 @@ impl Registry {
         self.find(id).unwrap_or(&self.fallback)
     }
 
-    fn all(&self) -> impl Iterator<Item = &Arc<dyn Harness>> {
-        self.harnesses.iter().chain(std::iter::once(&self.fallback))
-    }
-
     /// The harnesses Sidevoice ships, in the order the agent list shows them (not the fallback, which has no agent).
     pub fn harnesses(&self) -> impl Iterator<Item = &Arc<dyn Harness>> {
         self.harnesses.iter()
@@ -292,35 +340,13 @@ impl Registry {
         self.harnesses.iter().find(|harness| harness.id() == id)
     }
 
-    /// The directories the agents keep, named by environment variables: what the profile resolves for them.
-    pub fn homes() -> Vec<AgentHome> {
-        [super::claude::HOME, super::codex::HOME, super::grok::HOME]
-            .into_iter()
-            .chain(super::cursor::HOMES)
-            .collect()
-    }
-
-    /// A harness whose registration edits the agent's file, so it connects without its CLI: for tests.
-    #[cfg(test)]
-    pub fn without_cli() -> &'static str {
-        super::cursor::Chats::default().id()
-    }
-
-    /// Prefixes of conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
-    pub fn private_id_prefixes() -> Vec<&'static str> {
-        vec![super::cursor::EDITOR_PREFIX]
-    }
-
-    /// Whether the MCP client (its `clientInfo` and capabilities) serves several of its chats through one server,
-    /// so a call that names no conversation may be any of them, and its conversations outlive the server.
-    pub fn hosts_several_chats(
-        client: &Value,
-        client_capabilities: &Value,
-        profile: &Profile,
-    ) -> bool {
-        super::cursor::is_cursor_client(client)
-            && super::cursor::is_editor(client_capabilities)
-            && !super::grok::served_by_window(profile)
+    /// Whether the MCP client serves several of its chats through one server ([`Harness::hosts_several_chats`]): the
+    /// first harness, in the order a call is identified, that takes the client as its own answers; else no.
+    pub fn hosts_several_chats(&self, client: &Value, client_capabilities: &Value) -> bool {
+        self.harnesses
+            .iter()
+            .find_map(|harness| harness.hosts_several_chats(client, client_capabilities))
+            .unwrap_or(false)
     }
 }
 
@@ -342,8 +368,21 @@ mod tests {
         }
     }
 
-    /// Only the adapters name a harness: every other source reaches one through the registry by id. Test files
-    /// (`tests.rs`, and the files of a `tests` module's directory) may name them, as fixtures.
+    /// Each adapter builds the harness it declares, and no two declare the same id.
+    #[test]
+    fn each_adapter_builds_the_harness_it_declares() {
+        let scratch = crate::test_support::temp_dir("harness-adapters");
+        let profile = crate::profile::Profile::for_test(scratch.path(), &Registry::homes());
+        let mut ids = std::collections::HashSet::new();
+        for adapter in super::super::ADAPTERS {
+            assert_eq!((adapter.build)(&profile).id(), adapter.id);
+            assert!(ids.insert(adapter.id), "{} is declared twice", adapter.id);
+        }
+    }
+
+    /// Only the adapters name a harness: every other source, this interface included, reaches one through the
+    /// registry by id, and the adapters' module root is the one place that lists them. Test files (`tests.rs`, and
+    /// the files of a `tests` module's directory) may name them, as fixtures.
     #[test]
     fn no_harness_is_named_outside_the_adapters() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -359,8 +398,8 @@ mod tests {
         sources(&src, &mut files);
         let mut leaks = Vec::new();
         for file in files {
-            // The log reader and its contract name a log "cursor" (the core's wire term), not the Cursor harness.
-            if file.starts_with(&adapters)
+            // The log reader and its contract name a log position by the core's wire term, which is also a harness id.
+            if (file.starts_with(&adapters) && file != adapters.join("harness.rs"))
                 || file == src.join("adapters.rs")
                 || file == src.join("log_reader.rs")
                 || file == src.join("daemon").join("contract_tests.rs")
@@ -376,7 +415,17 @@ mod tests {
             let text = fs::read_to_string(&file).unwrap();
             for (number, line) in text.lines().enumerate() {
                 let lower = line.to_ascii_lowercase();
-                if let Some(name) = names.iter().find(|name| lower.contains(name.as_str())) {
+                // A name this short ("pi") is inside other words ("pid"): only the whole word is a mention.
+                let names_it = |name: &String| {
+                    if name.len() > 2 {
+                        lower.contains(name.as_str())
+                    } else {
+                        lower
+                            .split(|c: char| !c.is_ascii_alphanumeric())
+                            .any(|word| word == name)
+                    }
+                };
+                if let Some(name) = names.iter().find(|name| names_it(name)) {
                     leaks.push(format!(
                         "{}:{}: names {name}",
                         file.strip_prefix(&src).unwrap().display(),
