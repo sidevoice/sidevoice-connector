@@ -119,7 +119,7 @@ fn the_connector_registers_with_the_real_codex_cli_and_leaves_foreign_entries_al
     .unwrap();
     Files::make_executable(&shell);
     let fixture = Fixture { profile, codex };
-    let config = fixture.profile.root.join("codex/config.toml");
+    let config = fixture.profile.agent_home("CODEX_HOME").join("config.toml");
 
     assert_eq!(fixture.registration(), "not-connected");
     fixture.connector("connect", true);

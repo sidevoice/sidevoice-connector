@@ -20,7 +20,10 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
             which::which("claude").expect("no `claude` on PATH: set SIDEVOICE_TEST_CLAUDE_BIN")
         });
     std::fs::write(
-        world.profile.root.join("claude/.claude.json"),
+        world
+            .profile
+            .agent_home("CLAUDE_CONFIG_DIR")
+            .join(".claude.json"),
         r#"{"hasCompletedOnboarding":true,"theme":"dark"}"#,
     )
     .unwrap();

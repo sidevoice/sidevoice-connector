@@ -44,6 +44,8 @@ jobs:
           version=$(sed -n 's/^pub(crate) const CLAUDE_CODE_VERSION: &str = "\([^"]*\)".*/\1/p' xtask/src/e2e.rs)
           test -n "$version"
           npm install --global "@anthropic-ai/claude-code@$version"
+      - name: OpenClaw, as pinned for the suite
+        run: npm install --global openclaw@2026.12.15 --allow-scripts=openclaw
       # Hermes Agent at its v1.0.7 commit, with the `mcp` extra its MCP client needs (not Windows: its test is Unix only).
       - name: Hermes Agent, as tested
         if: runner.os != 'Windows'
