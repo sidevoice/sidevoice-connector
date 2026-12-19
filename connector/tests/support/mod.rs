@@ -26,6 +26,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use sidevoice_connector::adapters::Registry;
 use sidevoice_connector::platform::data_dir;
 use sidevoice_connector::platform::env::{Env as _, Environment};
 use sidevoice_connector::platform::fs::Fs as _;
@@ -197,11 +198,8 @@ impl Profile {
         );
         for child in [
             "home",
-            "claude",
-            "codex",
-            "cursor/config",
-            "cursor/data",
             "xdg/config",
+            "agents",
             "home/.local/share",
             data_core.as_str(),
         ] {
@@ -211,7 +209,15 @@ impl Profile {
                 private_dir(&path);
             }
         }
+        for home in Registry::homes() {
+            private_dir(&base.join("agents").join(home.var.to_ascii_lowercase()));
+        }
         Self { root: base }
+    }
+
+    /// Where this profile keeps the agent home named by `var` (one of [`Registry::homes`]).
+    pub fn agent_home(&self, var: &str) -> PathBuf {
+        self.root.join("agents").join(var.to_ascii_lowercase())
     }
 
     pub fn data(&self) -> PathBuf {
@@ -246,10 +252,6 @@ impl Profile {
                 Environment::base_path().to_string_lossy().into_owned(),
             ),
             (Environment::HOME.into(), path("home")),
-            ("CLAUDE_CONFIG_DIR".into(), path("claude")),
-            ("CODEX_HOME".into(), path("codex")),
-            ("CURSOR_CONFIG_DIR".into(), path("cursor/config")),
-            ("CURSOR_DATA_DIR".into(), path("cursor/data")),
             ("XDG_CONFIG_HOME".into(), path("xdg/config")),
             // No STUN lookup and no browser keepalive (the test's presentation socket does not answer one) in any core.
             ("SIDEVOICE_STUN_URLS".into(), String::new()),
@@ -259,6 +261,13 @@ impl Profile {
                 self.data().to_string_lossy().into_owned(),
             ),
         ]);
+        // Every agent home its own directory below the profile, whatever the agents Sidevoice ships.
+        for home in Registry::homes() {
+            env.insert(
+                home.var.to_owned(),
+                self.agent_home(home.var).to_string_lossy().into_owned(),
+            );
+        }
         // The sockets are in the runtime directory (`$XDG_RUNTIME_DIR` here), which `connector_endpoint` reads from
         // this process: the connector must see the same one, or it listens where the test does not look.
         // What the system needs of a child (Windows: `SystemRoot` and its like).

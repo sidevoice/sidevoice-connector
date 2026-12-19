@@ -34,6 +34,7 @@ adapters! {
     cursor,
     claude,
     codex,
+    openclaw,
     opencode,
 }
 
@@ -536,9 +537,10 @@ mod tests {
         assert!(unidentified(None).contains("the agent did not say who it is"));
         for text in [codex, other] {
             assert!(
-                text.ends_with(
-                    "Sidevoice joins conversations of Cursor, Claude Code, Codex and OpenCode."
-                ),
+                text.ends_with(&format!(
+                    "Sidevoice joins conversations of {}.",
+                    super::supported()
+                )),
                 "{text}"
             );
             assert!(!text.contains("SIDEVOICE_"), "{text}");
