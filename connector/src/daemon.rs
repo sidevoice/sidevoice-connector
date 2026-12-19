@@ -255,7 +255,8 @@ impl Daemon {
             "registering the conversation with the core"
         );
         let mut frame = json!({"client_ref":binding.client_ref,"harness":binding.harness,"thread":binding.thread,"title":binding.title,
-            "inbound":inbound,"capabilities":capabilities,"engine":engine,"focus":false});
+            "inbound":inbound,"capabilities":capabilities,"engine":engine,"focus":false,
+            "agent":crate::adapters::identity(&binding.harness)});
         if !current.starts_with("local-") {
             frame["binding_id"] = json!(*current);
         }

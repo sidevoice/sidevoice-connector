@@ -40,6 +40,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const ADAPTER: super::Adapter = super::Adapter {
     id: "copilot",
     display_name: "GitHub Copilot CLI",
+    // None: GitHub retired the standalone Copilot mark in 2025 and its rules forbid its product marks without written
+    // approval (https://brand.github.com/brand-identity/cobranding).
+    logo: None,
     is_client: |client| super::client_name(client).contains("copilot"),
     homes: &[HOME],
     programs: &PROGRAMS,
