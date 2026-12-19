@@ -488,6 +488,7 @@ mod tests {
                 meta: &Value::Null,
                 client,
                 client_capabilities: &Value::Null,
+                ..Default::default()
             })
         };
         let pi = json!({"name":"pi","version":"x"});
