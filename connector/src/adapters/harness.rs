@@ -63,6 +63,25 @@ pub struct CallContext<'a> {
     pub client: &'a Value,
     /// The MCP client's capabilities, from `initialize`.
     pub client_capabilities: &'a Value,
+    /// The tool called (`voice_connect` when the call joins); `None` outside a tool call, at `initialize`.
+    pub tool: Option<&'a str>,
+}
+
+/// No environment, `null` for the rest, and no tool: what a fixture leaves unsaid.
+impl Default for CallContext<'_> {
+    fn default() -> Self {
+        static NULL: Value = Value::Null;
+        fn unset(_: &str) -> Option<String> {
+            None
+        }
+        Self {
+            env: &unset,
+            meta: &NULL,
+            client: &NULL,
+            client_capabilities: &NULL,
+            tool: None,
+        }
+    }
 }
 
 impl CallContext<'_> {
