@@ -315,7 +315,8 @@ impl Registry {
     /// Whether the MCP client (its `clientInfo` and capabilities) serves several of its chats through one server,
     /// so a call that names no conversation may be any of them, and its conversations outlive the server.
     pub fn hosts_several_chats(client: &Value, client_capabilities: &Value) -> bool {
-        super::cursor::is_cursor_client(client) && super::cursor::is_editor(client_capabilities)
+        (super::cursor::is_cursor_client(client) && super::cursor::is_editor(client_capabilities))
+            || super::opencode::is_client(client)
     }
 }
 

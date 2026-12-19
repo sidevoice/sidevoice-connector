@@ -9,10 +9,10 @@ use super::envelope;
 use super::harness::{
     Agent, CallContext, Conversation, Harness, Inbound, Limit, Model, Sent, State, Status,
 };
-use super::markers::{Marker, Root};
+use super::markers::{Marker, Root, Roots};
 use super::registration::{
-    installed, read_profile_file, AgentError, AgentHost, Entry, Launch, Level, Manual, Programs,
-    Registered, Registration, RegistrationState, Warning,
+    installed, read_profile_file, AgentError, AgentHost, Entry, Launch, Manual, Programs,
+    Registered, Registration, RegistrationState,
 };
 use crate::platform::fs::{Files, Fs};
 use crate::platform::process::{Process, Processes};
@@ -43,6 +43,15 @@ pub const STATE_HOME: AgentHome = AgentHome {
     check_parent: false,
 };
 
+/// Whether the MCP client is OpenCode. OpenCode 2 runs one MCP server per directory for all its sessions there, so
+/// one server hosts several conversations.
+pub fn is_client(client: &Value) -> bool {
+    client
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case(CLIENT))
+}
+
 /// OpenCode, as Sidevoice is installed in it (its [`Registration`]).
 pub struct OpenCode;
 
@@ -57,17 +66,19 @@ impl Sessions {
     }
 
     /// The service of this machine, unless the conversation's OpenCode is not a client of it: one run with
-    /// `--standalone` has a private server, and its MCP server is a child of the OpenCode, not of the service.
+    /// `--standalone` has a private server (`serve --stdio`), and its MCP server is a child of that server.
     fn reach(&self, conversation: &Conversation) -> Result<Service, Limit> {
-        let service = Service::read(&self.profile).map_err(|error| {
-            Limit::Unreachable(format!("OpenCode's background service: {error:#}"))
-        })?;
-        match conversation.agent.pid {
-            Some(parent) if parent != service.pid => Err(Limit::NoRoute(
+        let private = conversation.agent.pid.is_some_and(|parent| {
+            Processes::is_process(parent, |identity| is_private_server(&identity.command))
+        });
+        if private {
+            return Err(Limit::NoRoute(
                 "this OpenCode runs with --standalone: its private server cannot be reached".into(),
-            )),
-            _ => Ok(service),
+            ));
         }
+        Service::read(&self.profile).map_err(|error| {
+            Limit::Unreachable(format!("OpenCode's background service: {error:#}"))
+        })
     }
 }
 
@@ -83,14 +94,23 @@ impl Harness for Sessions {
     /// OpenCode 2 names the session in each tool call's `_meta`. A client that says it is OpenCode and is not 2 (its
     /// version, or the `OPENCODE_PID` only 1 gives its servers) is told so, never taken for another agent.
     fn identify(&self, call: &CallContext) -> Result<Option<Conversation>> {
-        let client = |key: &str| call.client.get(key).and_then(Value::as_str);
-        if !client("name").is_some_and(|name| name.eq_ignore_ascii_case(CLIENT)) {
+        if !is_client(call.client) {
             return Ok(None);
         }
-        if !is_v2(client("version")) || call.var("OPENCODE_PID").is_some() {
+        let version = call
+            .client
+            .get("version")
+            .and_then(Value::as_str)
+            .map(|version| version.trim_start_matches('v'));
+        if version.is_some_and(|version| version.starts_with("1."))
+            || call.var("OPENCODE_PID").is_some()
+        {
             bail!(
                 "OpenCode 1 is not supported: Sidevoice joins OpenCode 2 (npm i -g @opencode/cli)"
             );
+        }
+        if !version.is_some_and(|version| version.starts_with("2.")) {
+            bail!("This OpenCode version is not supported: Sidevoice joins OpenCode 2 (npm i -g @opencode/cli)");
         }
         let session = call
             .meta
@@ -122,14 +142,14 @@ impl Harness for Sessions {
             };
             let body = match (envelope(message), message["message_id"].as_str()) {
                 (Ok(text), Some(id)) => {
-                    json!({"id":opencode_id(id),"text":text,"delivery":"steer"})
+                    json!({"id":opencode_id(conversation, id),"text":text,"delivery":"steer"})
                 }
                 _ => return Sent::Refused(Limit::Failed("the message has no text or id".into())),
             };
             let path = format!("/api/session/{}/prompt", conversation.id);
             match service.call("POST", path, Some(body)).await {
                 Ok(_) => Sent::Accepted,
-                Err(error) => Sent::Refused(Limit::Failed(format!("OpenCode: {error:#}"))),
+                Err(limit) => Sent::Refused(limit),
             }
         })
     }
@@ -140,16 +160,17 @@ impl Harness for Sessions {
                 Ok(service) => service,
                 Err(limit) => return State::unknown(Inbound::Blocked(limit)),
             };
-            let session = service
-                .call("GET", format!("/api/session/{}", conversation.id), None)
-                .await;
-            let active = service
-                .call("GET", "/api/session/active".into(), None)
-                .await;
-            let (Ok(session), Ok(active)) = (session, active) else {
-                return State::unknown(Inbound::Blocked(Limit::Unreachable(
-                    "OpenCode's background service did not answer".into(),
-                )));
+            let path = format!("/api/session/{}", conversation.id);
+            let (session, active) = match (
+                service.call("GET", path, None).await,
+                service
+                    .call("GET", "/api/session/active".into(), None)
+                    .await,
+            ) {
+                (Ok(session), Ok(active)) => (session, active),
+                (Err(limit), _) | (_, Err(limit)) => {
+                    return State::unknown(Inbound::Blocked(limit))
+                }
             };
             State {
                 status: if active["data"].get(&conversation.id).is_some() {
@@ -157,7 +178,11 @@ impl Harness for Sessions {
                 } else {
                     Status::Idle
                 },
-                model: Model::from_engine(&json!({"model":session["data"]["model"]["id"]})),
+                model: session["data"]["model"]["id"].as_str().map(|name| Model {
+                    name: name.to_owned(),
+                    effort: None,
+                    thinking: None,
+                }),
                 inbound: Inbound::Open,
             }
         })
@@ -172,37 +197,37 @@ impl Harness for Sessions {
             let Ok(service) = self.reach(conversation) else {
                 return Vec::new();
             };
-            let path = format!("/api/session/{}/message", conversation.id);
-            let Ok(list) = service.call("GET", path, None).await else {
-                return Vec::new();
-            };
-            let items = list["data"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            ids.iter()
-                .filter(|id| items.iter().any(|item| item["id"] == opencode_id(id)))
-                .cloned()
-                .collect()
+            let mut received = Vec::new();
+            for id in ids {
+                let path = format!(
+                    "/api/session/{}/message/{}",
+                    conversation.id,
+                    opencode_id(conversation, id)
+                );
+                if service.call("GET", path, None).await.is_ok() {
+                    received.push(id.clone());
+                }
+            }
+            received
         })
     }
 }
 
-/// The id OpenCode keeps a message under: it requires the `msg_` prefix, and the same id is the same message.
-fn opencode_id(id: &str) -> String {
-    format!("msg_{id}")
+/// The id OpenCode keeps a message under: it requires the `msg_` prefix and the same id is the same message. Ids are
+/// machine-wide there while the core numbers its messages (`note:N`) per conversation, so the conversation is in it.
+fn opencode_id(conversation: &Conversation, id: &str) -> String {
+    format!("msg_{}_{id}", conversation.id)
 }
 
-/// Whether a client version is OpenCode 2's.
-fn is_v2(version: Option<&str>) -> bool {
-    version.is_some_and(|version| version.trim_start_matches('v').starts_with("2."))
+/// Whether a process command line is the private server of a `--standalone` run.
+fn is_private_server(command: &str) -> bool {
+    command.contains("serve --stdio")
 }
 
 /// The background service of OpenCode 2, as its `service.json` names it.
 struct Service {
     url: String,
     password: String,
-    pid: u32,
 }
 
 impl Service {
@@ -214,16 +239,17 @@ impl Service {
         Ok(Self {
             url: text("url").context("record has no url")?,
             password: text("password").context("record has no password")?,
-            pid: record["pid"]
-                .as_u64()
-                .and_then(|pid| u32::try_from(pid).ok())
-                .context("record has no pid")?,
         })
     }
 
-    /// `method path` with `body`: the answer's JSON when it is a success. Neither the body nor the answer is ever
-    /// put in an error: they hold what the person said.
-    async fn call(&self, method: &'static str, path: String, body: Option<Value>) -> Result<Value> {
+    /// `method path` with `body`: the answer's JSON when it is a success, else why not. Neither the body nor the
+    /// answer is ever put in an error: they hold what the person said.
+    async fn call(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<Value, Limit> {
         let url = format!("{}{path}", self.url.trim_end_matches('/'));
         let auth = format!(
             "Basic {}",
@@ -243,15 +269,24 @@ impl Service {
                     .send(body.to_string().as_bytes()),
                 _ => agent.get(&url).header("Authorization", &auth).call(),
             };
-            let mut answer = answer.map_err(|_| anyhow::anyhow!("did not answer"))?;
+            let mut answer = answer.map_err(|_| {
+                Limit::Unreachable("OpenCode's background service did not answer".into())
+            })?;
             let status = answer.status();
-            if !status.is_success() {
-                bail!("answered {status}");
+            if status == 404 {
+                return Err(Limit::ChatNotFound);
             }
-            let text = answer.body_mut().read_to_string()?;
+            if !status.is_success() {
+                return Err(Limit::Failed(format!("OpenCode answered {status}")));
+            }
+            let text = answer
+                .body_mut()
+                .read_to_string()
+                .map_err(|_| Limit::Failed("OpenCode's answer could not be read".into()))?;
             Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
         })
-        .await?
+        .await
+        .unwrap_or_else(|_| Err(Limit::Failed("OpenCode's request was cut short".into())))
     }
 }
 
@@ -264,8 +299,6 @@ fn fallbacks(roots: &Roots) -> Vec<PathBuf> {
         .join(".opencode/bin")
         .join(crate::platform::target::exe_name("opencode"))]
 }
-
-use super::markers::Roots;
 
 pub(crate) const PROGRAMS: Programs = Programs {
     names: &["opencode"],
@@ -309,7 +342,11 @@ fn read_config(profile: &Profile) -> Result<Option<Value>> {
         Err(error) => return Err(error.into()),
         Ok(_) => {}
     }
-    Files::check_user_directory(file.parent().context("config directory")?)?;
+    let dir = file.parent().context("config directory")?;
+    Files::check_user_directory(dir)?;
+    if !file.canonicalize()?.starts_with(dir.canonicalize()?) {
+        bail!("OpenCode configuration leads out of its directory");
+    }
     let config: Value = serde_json::from_str(&read_profile_file(&file, 1 << 20)?)?;
     if !config.is_object() {
         bail!("OpenCode configuration is not an object");
@@ -338,13 +375,21 @@ fn entry(host: &dyn AgentHost) -> Value {
     json!({"type":"local","command":command,"environment":host.mcp_env(),"codemode":false})
 }
 
-/// What `mcp.sidevoice` says: its state and how it starts the server.
-fn registration_state(host: &dyn AgentHost) -> Result<Entry> {
-    let Some(config) = read_config(host.profile())? else {
-        return Ok(Entry::bare("not-connected"));
-    };
-    let Some(current) = config.get("mcp").and_then(|mcp| mcp.get(SERVER)) else {
-        return Ok(Entry::bare("not-connected"));
+/// Where the entry is: OpenCode 2's own `mcp.servers` when the person's file has it there, else the shape both
+/// versions read.
+fn slot(config: &Value) -> &'static str {
+    if config.pointer("/mcp/servers/sidevoice").is_some() {
+        "/mcp/servers"
+    } else {
+        "/mcp"
+    }
+}
+
+/// What the entry says: its state and how it starts the server, with the configuration it was read from.
+fn registration_state(host: &dyn AgentHost) -> Result<(Entry, Value)> {
+    let config = read_config(host.profile())?.unwrap_or_else(|| json!({}));
+    let Some(current) = config.pointer(slot(&config)).and_then(|at| at.get(SERVER)) else {
+        return Ok((Entry::bare("not-connected"), config));
     };
     let words: Option<Vec<String>> = current["command"].as_array().and_then(|words| {
         words
@@ -353,7 +398,7 @@ fn registration_state(host: &dyn AgentHost) -> Result<Entry> {
             .collect()
     });
     let Some([command, args @ ..]) = words.as_deref() else {
-        return Ok(Entry::bare("invalid"));
+        return Ok((Entry::bare("invalid"), config));
     };
     let env: BTreeMap<String, String> = current["environment"]
         .as_object()
@@ -365,77 +410,67 @@ fn registration_state(host: &dyn AgentHost) -> Result<Entry> {
         .unwrap_or_default();
     let state = if !host.owns(command, args) {
         "foreign"
-    } else if entry(host) == *current
-        || (current["enabled"] != false && current["disabled"] != true)
-            && current["codemode"] == false
-            && command == host.command()
-            && args == host.args()
-            && env == host.mcp_env()
+    } else if current["enabled"] != false
+        && current["disabled"] != true
+        && current["codemode"] == false
+        && command == host.command()
+        && args == host.args()
+        && env == host.mcp_env()
     {
         "connected"
     } else {
         "outdated"
     };
-    Ok(Entry::with(
-        state,
-        Launch {
-            command: command.clone(),
-            args: args.to_vec(),
-            env,
-            cwd: None,
-        },
-    ))
+    let launch = Launch {
+        command: command.clone(),
+        args: args.to_vec(),
+        env,
+        cwd: None,
+    };
+    Ok((Entry::with(state, launch), config))
 }
 
 fn connect_entry(host: &dyn AgentHost) -> Result<(), AgentError> {
     let invalid = |_| AgentError::Key("agents.invalid");
-    match registration_state(host)
-        .map_err(invalid)?
-        .registration
-        .as_str()
-    {
+    let (state, mut config) = registration_state(host).map_err(invalid)?;
+    match state.registration.as_str() {
         "connected" => return Ok(()),
         "foreign" => return Err(AgentError::Key("agents.foreign")),
         _ => {}
     }
-    let profile = host.profile();
-    let mut config = read_config(profile).map_err(invalid)?.unwrap_or(json!({}));
-    let mcp = config["mcp"].take();
-    config["mcp"] = if mcp.is_null() { json!({}) } else { mcp };
-    let Some(servers) = config["mcp"].as_object_mut() else {
+    let at = slot(&config);
+    if config["mcp"].is_null() {
+        config["mcp"] = json!({});
+    }
+    let Some(servers) = config.pointer_mut(at).and_then(Value::as_object_mut) else {
         return Err(AgentError::Key("agents.invalid"));
     };
-    servers.insert(SERVER.into(), entry(host));
-    write_config(profile, &config).map_err(invalid)
+    // What the person added to the entry stays; what made it outdated (a switch turning it off) goes.
+    let mut merged = servers
+        .get(SERVER)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    merged.remove("enabled");
+    merged.remove("disabled");
+    merged.extend(entry(host).as_object().cloned().unwrap_or_default());
+    servers.insert(SERVER.into(), Value::Object(merged));
+    write_config(host.profile(), &config).map_err(invalid)
 }
 
 fn disconnect_entry(host: &dyn AgentHost) -> Result<(), AgentError> {
     let invalid = |_| AgentError::Key("agents.invalid");
-    match registration_state(host)
-        .map_err(invalid)?
-        .registration
-        .as_str()
-    {
+    let (state, mut config) = registration_state(host).map_err(invalid)?;
+    match state.registration.as_str() {
         "not-connected" => return Ok(()),
         "foreign" => return Err(AgentError::Key("agents.foreign")),
         _ => {}
     }
-    let profile = host.profile();
-    let mut config = read_config(profile).map_err(invalid)?.unwrap_or(json!({}));
-    if let Some(servers) = config["mcp"].as_object_mut() {
+    let at = slot(&config);
+    if let Some(servers) = config.pointer_mut(at).and_then(Value::as_object_mut) {
         servers.remove(SERVER);
     }
-    write_config(profile, &config).map_err(invalid)
-}
-
-/// Whether the CLI is OpenCode 2 (`opencode v2.6.1`; OpenCode 1 prints `1.19.6`), when it can be asked.
-async fn cli_is_v2(host: &dyn AgentHost, program: &str) -> Option<bool> {
-    let output = host
-        .run(&host.profile().home, program, vec!["--version".into()])
-        .await
-        .ok()?;
-    let version = output.stdout.trim().rsplit(' ').next()?.to_owned();
-    Some(is_v2(Some(&version)))
+    write_config(host.profile(), &config).map_err(invalid)
 }
 
 impl Registration for OpenCode {
@@ -458,23 +493,14 @@ impl Registration for OpenCode {
         host: &'a dyn AgentHost,
     ) -> BoxFuture<'a, Result<RegistrationState, AgentError>> {
         Box::pin(async move {
-            let entry = registration_state(host).unwrap_or_else(|_| Entry::bare("invalid"));
+            let entry = registration_state(host)
+                .map_or_else(|_| Entry::bare("invalid"), |(entry, _)| entry);
             let program = host.find_program(&PROGRAMS);
-            let mut warnings = Vec::new();
-            if let Some(program) = program.as_deref() {
-                if cli_is_v2(host, program).await == Some(false) {
-                    warnings.push(Warning {
-                        level: Level::Unsupported,
-                        code: "opencode.v1",
-                        message: "This OpenCode is version 1; Sidevoice joins OpenCode 2 (npm i -g @opencode/cli).".into(),
-                    });
-                }
-            }
             Ok(RegistrationState {
                 installed: installed(host.profile(), program.as_deref(), MARKERS),
                 registered: Registered::from_name(&entry.registration),
                 automatic: true,
-                warnings,
+                warnings: Vec::new(),
                 launch: entry.launch,
                 program,
             })
@@ -544,7 +570,6 @@ mod tests {
                 &none as &(dyn Fn(&str) -> Option<String> + Sync),
             ),
             (json!({"name":"opencode","version":"2.6.1"}), &pid),
-            (json!({"name":"opencode"}), &none),
         ] {
             let error = sessions().identify(&call(&client, &meta, env)).unwrap_err();
             assert!(
@@ -568,5 +593,191 @@ mod tests {
                 "{meta}"
             );
         }
+    }
+
+    #[test]
+    fn only_opencode_1_is_version_1() {
+        let none = |_: &str| None;
+        let meta = json!({SESSION_META:"ses_abc123"});
+        for version in [
+            json!({"name":"opencode"}),
+            json!({"name":"opencode","version":"3.0.0"}),
+        ] {
+            let error = sessions()
+                .identify(&call(&version, &meta, &none))
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("version is not supported"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_sessions_of_one_directory_are_two_conversations_of_one_server() {
+        let none = |_: &str| None;
+        let client = json!({"name":"opencode","version":"2.6.1"});
+        let id = |session: &str| {
+            let meta = json!({SESSION_META:session});
+            sessions()
+                .identify(&call(&client, &meta, &none))
+                .unwrap()
+                .unwrap()
+        };
+        assert_ne!(id("ses_a"), id("ses_b"));
+        assert!(super::super::Registry::hosts_several_chats(
+            &client,
+            &Value::Null
+        ));
+        assert!(!super::super::Registry::hosts_several_chats(
+            &json!({"name":"zed"}),
+            &Value::Null
+        ));
+    }
+
+    #[test]
+    fn a_message_id_carries_its_conversation() {
+        let conversation = |id: &str| Conversation {
+            harness: "opencode".into(),
+            id: id.into(),
+            agent: Agent::default(),
+        };
+        assert_eq!(
+            opencode_id(&conversation("ses_a"), "note:9"),
+            "msg_ses_a_note:9"
+        );
+        assert_ne!(
+            opencode_id(&conversation("ses_a"), "note:9"),
+            opencode_id(&conversation("ses_b"), "note:9")
+        );
+    }
+
+    #[test]
+    fn a_standalone_run_is_the_one_with_a_private_server() {
+        assert!(is_private_server(
+            "/usr/bin/opencode serve --stdio --port 0"
+        ));
+        assert!(!is_private_server("/usr/bin/opencode serve --port 4096"));
+    }
+
+    /// A service answering `GET .../message/<id>` with 200 for one id and 404 for the rest.
+    fn fake_service(profile: &Profile, known: &'static str) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let file = profile.agent_home(STATE_HOME.var).join(SERVICE_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, json!({"url":url,"password":"p","pid":1}).to_string()).unwrap();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut stream in listener.incoming().flatten() {
+                let mut buffer = [0; 2048];
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                let status = if String::from_utf8_lossy(&buffer[..n]).contains(known) {
+                    "200 OK"
+                } else {
+                    "404 Not Found"
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn a_message_is_received_when_the_session_has_it() {
+        let scratch = crate::test_support::temp_dir("opencode-service");
+        let profile = Profile::for_test(scratch.path(), &super::super::Registry::homes());
+        fake_service(&profile, "msg_ses_a_note:1 ");
+        let sessions = Sessions::new(profile);
+        let conversation = Conversation {
+            harness: "opencode".into(),
+            id: "ses_a".into(),
+            agent: Agent::default(),
+        };
+        let ids = ["note:1".to_owned(), "note:2".to_owned()];
+        assert_eq!(sessions.received(&conversation, &ids).await, ["note:1"]);
+        let message = json!({"channel":"note","session_id":"s","revision":4,"epoch":2,"message_id":"note:2","text":""});
+        assert!(matches!(
+            sessions.send(&conversation, &message).await,
+            Sent::Refused(Limit::ChatNotFound)
+        ));
+    }
+
+    /// A host that only has a profile and its own command.
+    struct Host(Profile);
+
+    impl AgentHost for Host {
+        fn profile(&self) -> &Profile {
+            &self.0
+        }
+        fn command(&self) -> &str {
+            "/nowhere/sidevoice"
+        }
+        fn args(&self) -> &[String] {
+            &[]
+        }
+        fn owns(&self, command: &str, args: &[String]) -> bool {
+            command == self.command() && args.is_empty()
+        }
+        fn mcp_env(&self) -> BTreeMap<String, String> {
+            BTreeMap::new()
+        }
+        fn find_program(&self, _: &Programs) -> Option<String> {
+            None
+        }
+        fn program(&self) -> Option<&str> {
+            None
+        }
+        fn run<'a>(
+            &'a self,
+            _: &'a std::path::Path,
+            _: &'a str,
+            _: Vec<String>,
+        ) -> BoxFuture<
+            'a,
+            Result<super::super::registration::CliOutput, super::super::registration::CliError>,
+        > {
+            panic!("the CLI was asked")
+        }
+        fn live(&self) -> Result<(), AgentError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_entry_is_kept_edited_and_removed_without_touching_the_rest() {
+        let scratch = crate::test_support::temp_dir("opencode-config");
+        let host = Host(Profile::for_test(
+            scratch.path(),
+            &super::super::Registry::homes(),
+        ));
+        let file = config_file(host.profile());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // The person's entry sits where OpenCode 2 keeps it, turned off, with a field of their own.
+        let theirs = json!({"theme":"x","mcp":{"servers":{"sidevoice":{
+            "type":"local","command":["/nowhere/sidevoice"],"disabled":true,"timeout":5}, "other":{}}}});
+        std::fs::write(&file, theirs.to_string()).unwrap();
+        assert_eq!(
+            registration_state(&host).unwrap().0.registration,
+            "outdated"
+        );
+        connect_entry(&host).unwrap();
+        let config = read_config(host.profile()).unwrap().unwrap();
+        assert!(config["mcp"].get(SERVER).is_none(), "registered twice");
+        assert_eq!(config["mcp"]["servers"][SERVER]["timeout"], 5);
+        assert_eq!(config["theme"], "x");
+        assert_eq!(
+            registration_state(&host).unwrap().0.registration,
+            "connected"
+        );
+        disconnect_entry(&host).unwrap();
+        let config = read_config(host.profile()).unwrap().unwrap();
+        assert_eq!(config["mcp"]["servers"], json!({"other":{}}));
+        assert_eq!(
+            registration_state(&host).unwrap().0.registration,
+            "not-connected"
+        );
     }
 }
