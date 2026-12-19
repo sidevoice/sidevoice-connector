@@ -30,6 +30,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Pi, as the adapters' module root lists it. Its client name is its own, whole: "pi" is inside other agents' names.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "pi",
+    display_name: "Pi",
+    is_client: |client| super::client_name(client) == CLIENT,
+    homes: &[HOME],
+    programs: &PROGRAMS,
+    private_id_prefixes: &[],
+    build: |profile| std::sync::Arc::new(Sessions::new(profile.clone())),
+};
+
 /// The MCP client name Pi announces, and the variable the extension names the session in for its MCP server.
 const CLIENT: &str = "pi";
 const SESSION_VAR: &str = "SIDEVOICE_PI_SESSION";
@@ -177,7 +188,7 @@ fn inbox_dir(profile: &Profile) -> PathBuf {
 
 impl Harness for Sessions {
     fn id(&self) -> &'static str {
-        "pi"
+        ADAPTER.id
     }
 
     fn registration(&self) -> &dyn Registration {

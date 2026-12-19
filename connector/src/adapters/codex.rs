@@ -2,7 +2,7 @@ mod binary;
 mod cache;
 mod harness;
 mod registration;
-#[cfg(any(test, feature = "testbench"))]
+#[cfg(test)]
 pub(crate) use registration::PROGRAMS;
 mod rollout;
 pub(crate) mod steer;
@@ -24,6 +24,17 @@ pub const HOME: crate::profile::AgentHome = crate::profile::AgentHome {
     always_passed: true,
     config: true,
     check_parent: false,
+};
+
+/// Codex, the CLI and the desktop app, as the adapters' module root lists it.
+pub const ADAPTER: super::Adapter = super::Adapter {
+    id: "codex",
+    display_name: "Codex",
+    is_client: |client| super::client_name(client).contains("codex"),
+    homes: &[HOME],
+    programs: &registration::PROGRAMS,
+    private_id_prefixes: &[],
+    build: |profile| std::sync::Arc::new(Threads::new(profile.clone())),
 };
 
 use super::envelope;

@@ -5,7 +5,7 @@
 //!
 //! `SIDEVOICE_TEST_PI`: the `pi` program (default: on `PATH`, where npm's shim counts on Windows).
 
-use super::driver::{World, MODEL};
+use super::driver::{self, World, MODEL};
 use super::support::{private_dir, Process};
 use serde_json::{json, Value};
 use std::any::Any;
@@ -80,4 +80,10 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
             return (id.expect("pi's session id"), Box::new((stdin, process)));
         }
     }
+}
+
+#[test]
+#[ignore = "needs the pinned core and a Pi CLI: see the header of main.rs"]
+fn pi() {
+    driver::run("pi", join);
 }
