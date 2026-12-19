@@ -17,8 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Grok Build 2.0, as the adapters' module root lists it. Its MCP client calls itself Cursor: it is Grok's when the
-/// daemon that started this server is Grok's (see [`harness::is_client`]). Listed before Cursor, whose answer to
-/// "several chats?" it must precede.
+/// daemon that started this server is Grok's (see [`harness::is_client`]).
 pub const ADAPTER: super::Adapter = super::Adapter {
     id: "grok",
     display_name: "Grok Build",
@@ -52,7 +51,7 @@ fn canonical(path: &Path) -> PathBuf {
 
 /// The endpoint of the Grok agent-host daemon whose command line is `args`: the `--listen` or `--socket` it names, when
 /// it is Grok's own (a socket under Grok's `home`, or a pipe of a `grok…` name). A daemon with no address listens where
-/// its environment says, and Cursor's, the same program, is never Grok's.
+/// its environment says, and another host's daemon of the same program is never Grok's.
 pub fn listen_route(args: &[String], home: &Path) -> Option<OsString> {
     if !args.iter().any(|arg| arg.contains("agent-host")) {
         return None;
@@ -199,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn other_programs_and_cursors_daemon_are_no_grok_daemon() {
+    fn other_programs_and_foreign_daemon_are_no_grok_daemon() {
         let home = Path::new("/h/.grok");
         assert_eq!(
             listen_route(

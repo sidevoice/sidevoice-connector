@@ -39,7 +39,7 @@ sha2 = "0.10"
 # features), so no dependency's `log` lines (rustls, tungstenite) reach the log file.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
-# A secret in a type that cannot be printed or logged by accident (`core_ready::Ready`, the Cursor bridge token).
+# A secret in a type that cannot be printed or logged by accident (`core_ready::Ready`).
 secrecy = { version = "0.10", features = ["serde"] }
 tar = "0.4"
 # Crash reports (src/crash): the maintained SDK's event and envelope types and its DSN only. No default features: no
@@ -69,7 +69,6 @@ semver = "1"
 # `%LOCALAPPDATA%`.
 dirs = "7"
 zstd = "0.13"
-rusqlite = { version = "0.40.2", features = ["bundled", "hooks"] }
 # Shared platform API, pinned with the bundled core release in the workspace manifest.
 sidevoice-platform = { workspace = true }
 # Canonical paths without the `\\?\` prefix Windows gives `canonicalize` (src/platform/uninstall).

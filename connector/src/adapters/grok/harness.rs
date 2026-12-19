@@ -70,7 +70,7 @@ fn window(home: &Path, daemon: u32) -> Option<String> {
 }
 
 /// Whether an MCP client is Grok's. Its client says "Cursor", so the daemon that started this server tells: Grok's own
-/// (the same program as Cursor's) has Grok in its command line. `identify` then checks where it listens.
+/// has Grok in its command line. `identify` then checks where it listens.
 pub(crate) fn is_client(client: &Value) -> bool {
     client_name(client).starts_with("cursor")
         && Processes::parent(std::process::id())

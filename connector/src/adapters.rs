@@ -32,7 +32,6 @@ macro_rules! adapters {
 // the order the agent list shows them.
 adapters! {
     grok,
-    cursor,
     claude,
     codex,
     openclaw,
@@ -70,10 +69,22 @@ impl Registry {
             .collect()
     }
 
-    /// A harness whose registration edits the agent's file, so it connects without its CLI: for tests.
+    /// A harness whose CLI the tests play with a stand-in (`test_support::stand_in`): for tests.
     #[cfg(test)]
-    pub fn without_cli() -> &'static str {
-        cursor::ADAPTER.id
+    pub fn with_stand_in() -> &'static str {
+        codex::ADAPTER.id
+    }
+
+    /// A harness whose state warns once `profile`'s agent home is set up as this writes it: for tests.
+    #[cfg(test)]
+    pub fn with_warning(profile: &Profile) -> &'static str {
+        let home = profile.agent_home(claude::HOME.var);
+        std::fs::write(
+            home.join("settings.json"),
+            r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+        )
+        .unwrap();
+        claude::ADAPTER.id
     }
 
     /// Prefixes of conversation ids that let a chat speak as that conversation: the log names those ids by a hash.
@@ -530,7 +541,6 @@ mod tests {
             "{codex}"
         );
         assert!(said(json!({"name": "claude-code"})).contains("Claude Code did not say"));
-        assert!(said(json!({"name": "cursor-vscode"})).contains("Cursor did not say"));
         let other = said(json!({"name": "zed"}));
         assert!(
             other.contains("zed is not an agent Sidevoice joins"),
@@ -549,8 +559,8 @@ mod tests {
         }
     }
 
-    /// The adapter that takes the MCP client is asked first, wherever it is listed: a Cursor chat started from a
-    /// Claude Code terminal carries that session's environment, and is still Cursor's.
+    /// The adapter that takes the MCP client is asked first, wherever it is listed: an agent started from a
+    /// Claude Code terminal carries that session's environment, and is still its own
     #[test]
     fn the_client_s_own_adapter_identifies_it_whatever_the_list_order() {
         let scratch = crate::test_support::temp_dir("identify-order");
@@ -581,12 +591,6 @@ mod tests {
                 .unwrap()
                 .map(|conversation| conversation.harness)
         };
-        let editor =
-            json!({"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html"]}}});
-        assert_eq!(
-            call(json!({"name":"cursor-vscode"}), editor).as_deref(),
-            Some("cursor")
-        );
         assert_eq!(
             call(json!({"name":"zed"}), json!({})).as_deref(),
             Some("claude")

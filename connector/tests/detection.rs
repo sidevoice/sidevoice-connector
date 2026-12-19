@@ -81,41 +81,6 @@ fn cli_detection_uses_only_fresh_login_path_not_overrides_fixed_paths_or_cache()
 }
 
 #[test]
-#[cfg(target_os = "linux")]
-fn cursor_install_directory_is_passive_and_needs_a_captured_path() {
-    let profile = Profile::new("markerdetect");
-    let install_dir = profile.root.join("home/.local/share/cursor");
-    fs::create_dir_all(&install_dir).unwrap();
-    let no_shell = listed(&profile, None, None);
-    assert!(
-        !has(&no_shell, "cursor"),
-        "failed PATH capture listed a marker: {no_shell}"
-    );
-    let shell = profile.root.join("login-shell");
-    program(&shell, "#!/bin/sh\nprintf '\\036SIDEVOICE_PATH_BEGIN\\036%s\\036SIDEVOICE_PATH_END\\036' /usr/bin\n");
-    let found = listed(&profile, Some(&shell), None);
-    let cursor = found["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["id"] == "cursor")
-        .unwrap();
-    assert_eq!(
-        cursor["evidence"],
-        serde_json::json!([{"kind":"install_dir"}])
-    );
-    assert!(!cursor["evidence"]
-        .to_string()
-        .contains(&profile.root.join("home").to_string_lossy().to_string()));
-    fs::remove_dir_all(&install_dir).unwrap();
-    let removed = listed(&profile, Some(&shell), None);
-    assert!(
-        !has(&removed, "cursor"),
-        "removed install marker stayed listed: {removed}"
-    );
-}
-
-#[test]
 #[cfg_attr(
     windows,
     ignore = "the login PATH is asked of a login shell (``) on Unix; Windows reads it from the registry, so a stand-in shell cannot put the CLI on it"

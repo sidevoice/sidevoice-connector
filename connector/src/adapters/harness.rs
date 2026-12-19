@@ -191,8 +191,6 @@ pub enum Limit {
     NoRoute(String),
     /// The agent's own settings hold or refuse messages from other processes.
     InboundBlockedByPermissions { reason: String, remedy: String },
-    /// The agent's bridge for messages is not running.
-    BridgeNotConnected,
     /// The agent has not yet recorded which of its chats this conversation is.
     ChatNotFound,
     /// The way in cannot be found or opened now (its record is gone, its token is missing); it may come back.
@@ -207,7 +205,6 @@ impl Limit {
         match self {
             Self::NoRoute(_) => "no_route",
             Self::InboundBlockedByPermissions { .. } => "inbound_blocked_by_permissions",
-            Self::BridgeNotConnected => "bridge_not_connected",
             Self::ChatNotFound => "chat_not_found",
             Self::Unreachable(_) => "unreachable",
             Self::Failed(_) => "failed",
@@ -219,7 +216,6 @@ impl Limit {
         match self {
             Self::NoRoute(why) | Self::Unreachable(why) | Self::Failed(why) => why.clone(),
             Self::InboundBlockedByPermissions { reason, remedy } => format!("{reason} {remedy}"),
-            Self::BridgeNotConnected => "the agent's Desktop Bridge is not running".into(),
             Self::ChatNotFound => "waiting for the agent to record this chat's join call".into(),
         }
     }

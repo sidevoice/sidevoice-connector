@@ -3,8 +3,8 @@ use super::*;
 #[test]
 fn a_conversation_id_is_named_by_the_shared_hash() {
     assert_eq!(
-        IdHash("cursor-editor-00000000-0000-0000-0000-000000000000").to_string(),
-        "h:64b0598f2d9d"
+        IdHash("editor-00000000-0000-0000-0000-000000000000").to_string(),
+        "h:d7f8a99eb2e6"
     );
 }
 

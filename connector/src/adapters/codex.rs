@@ -8,8 +8,6 @@ mod rollout;
 pub(crate) mod steer;
 
 pub use harness::Threads;
-#[cfg(test)]
-pub(crate) use rollout::follow as follow_rollout;
 
 /// Codex, as Sidevoice is installed in it (its [`Registration`](super::registration::Registration)).
 pub struct Codex;

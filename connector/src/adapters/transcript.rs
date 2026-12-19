@@ -203,11 +203,9 @@ fn report<S>(
     }
 }
 
-/// The text of a user's line in a transcript: Claude Code's `user` entries and queued prompts (`claude`), or a
-/// `role: user` entry (Cursor).
-pub fn user_text(item: &Value, claude: bool) -> Option<String> {
-    if claude
-        && item.get("type") == Some(&json!("attachment"))
+/// The text of a user's line in a Claude Code transcript: its `user` entries and queued prompts.
+pub fn user_text(item: &Value) -> Option<String> {
+    if item.get("type") == Some(&json!("attachment"))
         && item.pointer("/attachment/type") == Some(&json!("queued_command"))
     {
         return item
@@ -215,12 +213,8 @@ pub fn user_text(item: &Value, claude: bool) -> Option<String> {
             .and_then(Value::as_str)
             .map(str::to_owned);
     }
-    let is_user = if claude {
-        item.get("type") == Some(&json!("user"))
-            && item.pointer("/message/role") == Some(&json!("user"))
-    } else {
-        item.get("role") == Some(&json!("user"))
-    };
+    let is_user = item.get("type") == Some(&json!("user"))
+        && item.pointer("/message/role") == Some(&json!("user"));
     if !is_user {
         return None;
     }
