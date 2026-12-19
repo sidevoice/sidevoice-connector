@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 pub fn join(world: &World) -> (String, Box<dyn Any>) {
     let program = program();
-    let home = world.profile.root.join("codex");
+    let home = world.profile.agent_home("CODEX_HOME");
     std::fs::write(
         home.join("config.toml"),
         format!(
