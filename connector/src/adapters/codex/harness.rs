@@ -38,7 +38,7 @@ impl Threads {
 
 impl Harness for Threads {
     fn id(&self) -> &'static str {
-        super::ADAPTER.id
+        "codex"
     }
 
     fn registration(&self) -> &dyn Registration {
