@@ -36,6 +36,7 @@ adapters! {
     claude,
     codex,
     openclaw,
+    hermes,
     copilot,
 }
 
