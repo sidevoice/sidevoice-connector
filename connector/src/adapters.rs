@@ -31,6 +31,7 @@ macro_rules! adapters {
 // The composition root: the one place outside each adapter's own module that names the adapters Sidevoice ships, in
 // the order the agent list shows them.
 adapters! {
+    grok,
     cursor,
     claude,
     codex,
@@ -536,9 +537,10 @@ mod tests {
         assert!(unidentified(None).contains("the agent did not say who it is"));
         for text in [codex, other] {
             assert!(
-                text.ends_with(
-                    "Sidevoice joins conversations of Cursor, Claude Code, Codex and OpenClaw."
-                ),
+                text.ends_with(&format!(
+                    "Sidevoice joins conversations of {}.",
+                    super::supported()
+                )),
                 "{text}"
             );
             assert!(!text.contains("SIDEVOICE_"), "{text}");
