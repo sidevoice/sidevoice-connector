@@ -29,7 +29,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The MCP client name Copilot announces, and the variable that names the session in its MCP servers' environment.
 const CLIENT: &str = "copilot-cli";
@@ -49,29 +50,63 @@ pub const HOME: AgentHome = AgentHome {
 };
 
 /// The extension: it joins the session Copilot started it for, and sends each file of the session's inbox, in name
-/// order, as a prompt. The inbox is there while the extension is.
-const EXTENSION: &str = r#"import { joinSession } from "@microsoft/copilot-sdk/extension";
+/// order, as a prompt. It touches `alive` in the inbox on every poll: Copilot stops an extension with a signal, so
+/// nothing can be cleaned up on exit, and an inbox whose `alive` is older than `STALE` is a dead session's.
+const EXTENSION_SOURCE: &str = r#"import { joinSession } from "@microsoft/copilot-sdk/extension";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const session = await joinSession({});
 const inbox = path.join(path.dirname(fileURLToPath(import.meta.url)), "inbox", session.sessionId);
+const alive = path.join(inbox, "alive");
+try {
+  // What a killed session left is stale: its messages are not this one's. A reload's are fresh and kept.
+  if (Date.now() - fs.statSync(alive).mtimeMs > __STALE_MS__) fs.rmSync(inbox, { recursive: true, force: true });
+} catch {
+  fs.rmSync(inbox, { recursive: true, force: true });
+}
 fs.mkdirSync(inbox, { recursive: true });
-process.on("exit", () => fs.rmSync(inbox, { recursive: true, force: true }));
 for (;;) {
+  try {
+    fs.writeFileSync(alive, String(Date.now()));
+  } catch {}
   await new Promise((resume) => setTimeout(resume, 200));
   for (const name of fs.readdirSync(inbox).filter((name) => name.endsWith(".msg")).sort()) {
+    const file = path.join(inbox, name);
     try {
-      const file = path.join(inbox, name);
       await session.send({ prompt: fs.readFileSync(file, "utf8"), mode: "immediate", source: "system" });
       fs.unlinkSync(file);
     } catch {
-      break;
+      // A message that cannot be sent is set aside, not retried for ever in front of the rest.
+      try {
+        fs.renameSync(file, file + ".failed");
+      } catch {}
     }
   }
 }
 "#;
+
+/// How long an inbox's `alive` file may go untouched and still be a running session's (the extension rewrites it
+/// every 200 ms). The extension gets the same number.
+const STALE: Duration = Duration::from_secs(2);
+
+/// The extension this Sidevoice carries.
+fn extension() -> String {
+    EXTENSION_SOURCE.replace("__STALE_MS__", &STALE.as_millis().to_string())
+}
+
+/// Whether the extension is running for this inbox: it touched `alive` lately (a time in the future counts as fresh).
+fn joined(inbox: &std::path::Path) -> bool {
+    fs::metadata(inbox.join("alive"))
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|touched| {
+            touched.elapsed().is_ok_and(|age| age < STALE) || touched > SystemTime::now()
+        })
+}
+
+/// Counts the messages this process sends, so two in the same instant get two files.
+static SENT: AtomicU64 = AtomicU64::new(0);
 
 /// Where Copilot's CLI is: `copilot` on the person's PATH.
 pub(crate) const PROGRAMS: Programs = Programs {
@@ -97,7 +132,7 @@ impl Sessions {
         }
     }
 
-    /// The directory the extension of session `id` takes messages from; it exists while the extension is joined.
+    /// The directory the extension of session `id` takes messages from; see [`joined`].
     fn inbox(&self, id: &str) -> PathBuf {
         extension_dir(&self.profile).join("inbox").join(id)
     }
@@ -146,13 +181,14 @@ impl Harness for Sessions {
                 return Sent::Refused(Limit::Failed("the message has no text".into()));
             };
             let inbox = self.inbox(&conversation.id);
-            if !inbox.is_dir() {
+            if !joined(&inbox) {
                 return Sent::Refused(Limit::Unreachable(NOT_JOINED.into()));
             }
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_nanos());
-            match Files::replace(&inbox.join(format!("{nanos:040}.msg")), text.as_bytes()) {
+            let n = SENT.fetch_add(1, Ordering::Relaxed);
+            match Files::replace(&inbox.join(format!("{nanos:040}-{n}.msg")), text.as_bytes()) {
                 Ok(()) => Sent::Accepted,
                 Err(error) => Sent::Refused(Limit::Failed(format!("the inbox: {error}"))),
             }
@@ -162,7 +198,7 @@ impl Harness for Sessions {
     fn state<'a>(&'a self, conversation: &'a Conversation) -> BoxFuture<'a, State> {
         Box::pin(async move {
             let mut state = self.watch(&conversation.id).state();
-            if !self.inbox(&conversation.id).is_dir() {
+            if !joined(&self.inbox(&conversation.id)) {
                 state.inbound = Inbound::Blocked(Limit::InboundBlockedByPermissions {
                     reason: NOT_JOINED.into(),
                     remedy: "Copilot starts it with experimental mode on, after the person allows the extension \
@@ -216,6 +252,10 @@ impl TranscriptReader for Events {
     }
 
     fn item(&mut self, item: &Value) -> Vec<Observed> {
+        // A subagent's events are forwarded into the session's file, marked with its id: they are not the session's.
+        if !item["agentId"].is_null() || !item["data"]["agentId"].is_null() {
+            return Vec::new();
+        }
         let data = &item["data"];
         match item["type"].as_str() {
             Some("user.message") => {
@@ -246,6 +286,8 @@ impl TranscriptReader for Events {
                     .collect()
             }
             Some("assistant.turn_end") if self.final_message => vec![Observed::Working(false)],
+            // Esc during a tool call, or a turn that ends in an error, has no final message.
+            Some("abort" | "session.error") => vec![Observed::Working(false)],
             _ => Vec::new(),
         }
     }
@@ -318,7 +360,7 @@ fn registration_state(host: &dyn AgentHost) -> Entry {
     } else if command == host.command()
         && args == host.args()
         && env == host.mcp_env()
-        && extension.is_ok_and(|text| text == EXTENSION)
+        && extension.is_ok_and(|text| text == self::extension())
     {
         "connected"
     } else {
@@ -344,23 +386,18 @@ fn approval() -> Value {
 fn set_approval(profile: &Profile, approved: bool) -> Result<()> {
     let mut config = read_object(profile, "permissions-config.json")?.unwrap_or_else(|| json!({}));
     let before = config.clone();
-    let approvals = config["cross_location_approvals"]["*"]["tool_approvals"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let mut approvals: Vec<Value> = approvals
-        .into_iter()
-        .filter(|each| *each != approval())
-        .collect();
-    if approved {
-        approvals.push(approval());
+    let mut all = config
+        .pointer("/cross_location_approvals/*/tool_approvals")
+        .and_then(Value::as_array)
+        .cloned();
+    if let Some(all) = all.as_mut() {
+        all.retain(|each| *each != approval());
     }
-    if approved
-        || before
-            .pointer("/cross_location_approvals/*/tool_approvals")
-            .is_some()
-    {
-        config["cross_location_approvals"]["*"]["tool_approvals"] = json!(approvals);
+    if approved {
+        all.get_or_insert_with(Vec::new).push(approval());
+    }
+    if let Some(all) = all {
+        config["cross_location_approvals"]["*"]["tool_approvals"] = json!(all);
     }
     if config != before {
         let file = home(profile).join("permissions-config.json");
@@ -394,7 +431,7 @@ async fn connect_entry(host: &dyn AgentHost) -> Result<(), AgentError> {
     run_required(host, home(profile), binary, &strings(&EXPERIMENTAL)).await?;
     let dir = extension_dir(profile);
     fs::create_dir_all(&dir).map_err(|_| AgentError::Key("agents.invalid"))?;
-    Files::replace(&dir.join("extension.mjs"), EXTENSION.as_bytes())
+    Files::replace(&dir.join("extension.mjs"), extension().as_bytes())
         .map_err(|_| AgentError::Key("agents.invalid"))?;
     set_approval(profile, true).map_err(invalid)
 }
@@ -466,7 +503,7 @@ impl Registration for Copilot {
             step(&strings(&EXPERIMENTAL), "settings.json"),
             ManualStep {
                 command: None,
-                snippet: Some(EXTENSION.to_owned()),
+                snippet: Some(extension()),
                 file: Some(
                     extension_dir(profile)
                         .join("extension.mjs")
@@ -649,6 +686,46 @@ mod tests {
         assert!(!file.exists());
     }
 
+    /// A killed Copilot stops touching `alive`: its inbox is not a session any more, whatever is sent to it.
+    #[tokio::test]
+    async fn an_inbox_is_live_only_while_its_extension_touches_it() {
+        let (profile, _scratch) = profile();
+        let sessions = Sessions::new(profile);
+        let conversation = Conversation {
+            harness: "copilot".into(),
+            id: "s1".into(),
+            agent: Agent::default(),
+        };
+        let message = json!({"channel":"voice","session_id":"s","revision":1,"epoch":1,"message_id":"m1","text":"hi"});
+        let inbox = sessions.inbox("s1");
+        Files::ensure_private_dir(&extension_dir(&sessions.profile)).unwrap();
+        fs::create_dir_all(&inbox).unwrap();
+        assert!(matches!(
+            sessions.send(&conversation, &message).await,
+            Sent::Refused(Limit::Unreachable(_))
+        ));
+        let touch = |ago: i64| {
+            let alive = fs::File::create(inbox.join("alive")).unwrap();
+            let time = if ago >= 0 {
+                SystemTime::now() - Duration::from_secs(ago as u64)
+            } else {
+                SystemTime::now() + Duration::from_secs(60)
+            };
+            alive.set_modified(time).unwrap();
+        };
+        touch(0);
+        assert_eq!(sessions.send(&conversation, &message).await, Sent::Accepted);
+        assert_eq!(sessions.send(&conversation, &message).await, Sent::Accepted);
+        assert_eq!(fs::read_dir(&inbox).unwrap().count(), 3);
+        touch(-1);
+        assert!(joined(&inbox));
+        touch(10);
+        assert!(matches!(
+            sessions.send(&conversation, &message).await,
+            Sent::Refused(Limit::Unreachable(_))
+        ));
+    }
+
     #[test]
     fn the_entry_is_judged_by_who_wrote_it_and_by_the_extension() {
         let (profile, _scratch) = profile();
@@ -665,7 +742,7 @@ mod tests {
         assert_eq!(registration_state(&host).registration, "outdated");
         let dir = extension_dir(host.profile());
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("extension.mjs"), EXTENSION).unwrap();
+        fs::write(dir.join("extension.mjs"), extension()).unwrap();
         assert_eq!(registration_state(&host).registration, "connected");
         fs::write(&file, "{ not json").unwrap();
         assert_eq!(registration_state(&host).registration, "invalid");
