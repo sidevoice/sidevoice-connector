@@ -75,11 +75,11 @@ impl Cache {
         }
         // No mutex guard or filesystem I/O in the critical section; duplicate concurrent probes are fine.
         command.arg("--version");
-        let (status, stdout) = run(command, true, Duration::from_secs(10)).await?;
-        if !status.success() {
+        let ran = run(command, true, Duration::from_secs(10)).await?;
+        if !ran.status.success() {
             bail!(steer::Failure::VersionUnknown);
         }
-        let version = steer::parse_version(&String::from_utf8_lossy(&stdout))
+        let version = steer::parse_version(&String::from_utf8_lossy(&ran.stdout))
             .ok_or(steer::Failure::VersionUnknown)?;
         if let Some(key) = key {
             *self.0.lock().unwrap() = Some((key.clone(), version));
@@ -128,9 +128,14 @@ mod tests {
                 println!("codex-cli {}", part["version"].as_str().unwrap());
                 return Some(0);
             }
-            Some(i32::from(
-                Path::new(part["fail"].as_str().unwrap()).exists(),
-            ))
+            let fail = Path::new(part["fail"].as_str().unwrap()).exists();
+            if fail {
+                if let Some(said) = part["stderr"].as_str() {
+                    eprint!("{said}");
+                }
+                return Some(part["exit"].as_i64().map_or(1, |code| code as i32));
+            }
+            Some(0)
         });
     }
 
@@ -283,6 +288,47 @@ mod tests {
         fs::remove_file(fixture.dir.path().join("fail")).unwrap();
         fixture.deliver().await.unwrap();
         assert_eq!(fixture.counts(), (2, 3));
+    }
+
+    /// A refused `codex queue` is logged by what Codex said, recognised, never by its words: the message it may echo
+    /// and the thread id stay out of the line and out of the error the delivery gives.
+    #[tokio::test]
+    async fn a_refused_queue_logs_its_reason_exit_code_and_version_only() {
+        for (said, exit, reason) in [
+            ("error: unrecognized subcommand 'queue'\n\nUsage: codex [OPTIONS] [PROMPT]\n", 2, "cli-without-queue"),
+            ("Error: thread not found: thread hello\n", 1, "thread-not-found"),
+            ("Error: something new about hello\n", 1, "unrecognised"),
+        ] {
+            let fixture = Fixture::new();
+            let program = fixture.program(fixture.dir.path(), "0.150.2");
+            crate::test_support::stand_in::make(
+                &program,
+                &json!({
+                    "play":"codex-version-cache", "version":"0.150.2", "stderr":said, "exit":exit,
+                    "record":fixture.dir.path().join("calls"), "fail":fixture.dir.path().join("fail")
+                }),
+            );
+            fs::write(fixture.dir.path().join("fail"), "").unwrap();
+            let log = crate::test_support::capture();
+            let error = fixture.deliver().await.unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!("Codex queue failed (exit code {exit}): reason={reason}")
+            );
+            let own = crate::log_safe::IdHash("thread").to_string();
+            let line = log
+                .text()
+                .lines()
+                .filter(|line| line.contains(&own) && line.contains("queue_failed"))
+                .collect::<String>();
+            assert!(line.contains(&format!("reason=\"{reason}\"")), "{line}");
+            assert!(line.contains(&format!("process.exit.code={exit}")), "{line}");
+            assert!(line.contains("codex.version=\"0.150.2\""), "{line}");
+            for private in ["hello", "thread not found", "Usage", "something new"] {
+                assert!(!line.contains(private), "{private}: {line}");
+                assert!(!error.contains(private), "{private}: {error}");
+            }
+        }
     }
 
     #[tokio::test]
