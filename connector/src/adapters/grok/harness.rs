@@ -18,8 +18,6 @@ use std::ffi::OsString;
 use std::future::Future;
 use std::path::Path;
 
-/// What the daemon names itself to its clients.
-const CLIENT: &str = "sidevoice";
 const IDLE: &str = "AGENT_HOST_SESSION_STATUS_IDLE";
 const RUNNING: &str = "AGENT_HOST_SESSION_STATUS_RUNNING";
 
@@ -176,6 +174,14 @@ fn running_in(listed: &[Value], cwd: &Path) -> Result<String> {
     }
 }
 
+/// The `SendMessage` of `text` into `session`. It names no `clientInstanceId`: the daemon runs a turn with the pushed
+/// sign-in of the client it names (`enterTurnOwner`), and Sidevoice pushes none, so naming one fails the turn with
+/// "the account that owns this agent signed out". Unnamed, the turn runs as the session's own owner, the app or CLI
+/// window the person signed in with.
+fn message_request(session: &str, text: &str, model: Option<String>, message_id: &Value) -> Value {
+    json!({"sessionId":session,"text":text,"modelId":model,"messageId":message_id})
+}
+
 /// What the daemon listed when no conversation could be told: each session's status and folders, never its messages,
 /// and the folder this server runs in.
 fn log_listed(listed: &[Value], cwd: &Path) {
@@ -250,8 +256,7 @@ impl Harness for Sessions {
                     .as_str()
                     .map(str::to_owned)
             });
-            let request = json!({"sessionId":conversation.id,"text":text,"modelId":model,
-                "clientInstanceId":CLIENT,"messageId":message["message_id"]});
+            let request = message_request(&conversation.id, &text, model, &message["message_id"]);
             match call(&route, "SendMessage", &request).await {
                 Ok(_) => Sent::Accepted,
                 // A call that timed out after its body went may have been taken: refusing it would have the turn sent twice.
@@ -373,6 +378,16 @@ mod tests {
         let mut listed = session("a", RUNNING, "/a");
         listed["title"] = json!("secret words");
         log_listed(&[listed], Path::new("/"));
+    }
+
+    #[test]
+    fn a_message_runs_as_the_sessions_owner_and_keeps_its_model_and_id() {
+        let request = message_request("s1", "hi", Some("m".into()), &json!("id-1"));
+        assert_eq!(
+            request,
+            json!({"sessionId":"s1","text":"hi","modelId":"m","messageId":"id-1"})
+        );
+        assert!(request.get("clientInstanceId").is_none());
     }
 
     #[test]
