@@ -27,3 +27,10 @@ Unchanged builds that you redistribute from this repository's releases may keep 
 ## Questions
 
 Unsure whether a use is fine? Open an issue in this repository and ask.
+
+## Agent logos
+
+The connector shows each supported agent's own logo (GitHub Copilot, Claude Code, Codex, OpenCode, Grok and
+OpenClaw), unchanged and small, only so that people can tell which agent a conversation is with. Those logos and
+names belong to their owners. Their use here does not mean the owners endorse or are affiliated with Sidevoice. If
+an owner asks, the logo is removed and the generic icon is shown instead.

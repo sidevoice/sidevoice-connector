@@ -59,8 +59,9 @@ pub(crate) const PROGRAMS: Programs = Programs {
 pub const ADAPTER: super::Adapter = super::Adapter {
     id: "openclaw",
     display_name: "OpenClaw",
-    // None: OpenClaw publishes no brand or trademark rules, and its code's MIT licence grants no use of its marks.
-    logo: None,
+    // OpenClaw's mascot from its brand files, https://openclaw.ai/brand/openclaw-mascot.svg, unchanged. Trademark: its
+    // owners. Shown only to identify the agent, small; not an endorsement, and removed if they ask.
+    logo: Some(include_str!("openclaw/logo.svg")),
     is_client: |client| client.get("name").and_then(Value::as_str) == Some(CLIENT),
     homes: &[STATE_DIR],
     programs: &PROGRAMS,
