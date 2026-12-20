@@ -13,3 +13,8 @@ every release carries their notices:
 - **The npm launcher** `sidevoice` is one script of ours with no dependencies.
 
 The repository's Apache-2.0 licence does not replace those terms.
+
+**Agent logos.** The connector embeds the logos of the agents it supports (GitHub Copilot, Claude Code, Codex,
+OpenCode, Grok, OpenClaw). They belong to their owners, who keep all rights, and are used unchanged only to
+identify the agent. If an owner asks, the logo is removed and the generic icon is shown. See
+[TRADEMARKS.md](TRADEMARKS.md).

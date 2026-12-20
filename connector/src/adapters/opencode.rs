@@ -57,9 +57,9 @@ fn is_client(client: &Value) -> bool {
 pub const ADAPTER: super::Adapter = super::Adapter {
     id: "opencode",
     display_name: "OpenCode",
-    // None: OpenCode's brand page (https://opencode.ai/brand) allows a badge or a partner lockup, not its logo beside
-    // other words; ask Anomaly (press@anoma.ly) before shipping it.
-    logo: None,
+    // OpenCode's own icon, https://opencode.ai/favicon.svg, unchanged. Trademark: Anomaly. Shown only to identify the
+    // agent, small; not an endorsement, and removed if Anomaly asks.
+    logo: Some(include_str!("opencode/logo.svg")),
     is_client,
     homes: &[STATE_HOME],
     programs: &PROGRAMS,

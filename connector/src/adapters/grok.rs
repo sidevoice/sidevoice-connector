@@ -21,9 +21,9 @@ use std::time::Duration;
 pub const ADAPTER: super::Adapter = super::Adapter {
     id: "grok",
     display_name: "Grok Build",
-    // None: xAI's brand kit (https://x.ai/legal/brand-guidelines) has no Grok mark, only the company's, to be used
-    // unaltered; a Grok mark needs xAI's permission.
-    logo: None,
+    // Grok's own icon, https://grok.com/images/favicon.svg, unchanged. Trademark: xAI Corp. Shown only to identify the
+    // agent, small; not an endorsement, and removed if xAI asks.
+    logo: Some(include_str!("grok/logo.svg")),
     is_client: harness::is_client,
     homes: &[HOME],
     programs: &registration::PROGRAMS,
