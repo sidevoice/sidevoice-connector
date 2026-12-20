@@ -156,23 +156,168 @@ async fn deliver_with_cache(
             tracing::info!(route = "queued", conversation = %IdHash(thread), "the message was queued for the next Codex turn");
             Ok(())
         }
-        Err(error) => {
-            tracing::warn!(route = "queue_failed", conversation = %IdHash(thread), "the message could not be queued for Codex; the delivery fails");
+        Err(failure) => {
+            // The version says which Codex refused (an old one on PATH, the app's own); cached when already known.
+            let installed = cache.version(&key, command()).await.ok();
+            log_queue_failure(thread, &failure, installed);
             cache.invalidate(&key);
-            Err(error)
+            Err(failure.into())
         }
     }
 }
 
-/// Reports command setup/IO failures without including queue arguments (which contain voice input).
-async fn queue_call(command: tokio::process::Command) -> Result<()> {
-    let (status, _) = run(command, false, Duration::from_secs(30))
+/// Why `codex queue` did not queue the message, as fixed words. Its stderr is free text from a child process (and may
+/// echo the message), so it is never kept: it is only matched against the refusals Codex's own source prints.
+#[derive(Debug)]
+pub(crate) enum QueueFailure {
+    /// The program could not be started.
+    Start(std::io::Error),
+    /// It did not finish within its limit.
+    Timeout,
+    /// It ended unsuccessfully: its exit code (none when a signal ended it) and what it said, recognised.
+    Exited {
+        code: Option<i32>,
+        refusal: QueueRefusal,
+    },
+}
+
+/// A refusal `codex queue` printed, recognised by the words openai/codex's source uses for it
+/// (`codex-rs/tui/src/session_queue_commands.rs`, `codex-rs/app-server/src/request_processors/thread_queue_processor.rs`,
+/// and clap's own words for a command or flag this Codex does not have).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueRefusal {
+    /// This Codex has no `queue` command: it is older than the command (openai/codex#39092).
+    CliWithoutQueue,
+    /// The thread is not among this Codex home's sessions.
+    ThreadNotFound,
+    ThreadArchived,
+    ThreadEphemeral,
+    /// A spawned sub-agent's thread, which takes no direct input.
+    SubAgentThread,
+    /// A running daemon refused an embedded server, or the server reached has no `thread/queue/add`.
+    ServerConflict,
+    /// The server has no queue store.
+    QueueUnavailable,
+    /// Codex could not read its configuration.
+    Config,
+    /// Codex is not signed in.
+    NotLoggedIn,
+    /// None of the above: something this connector does not know.
+    Unrecognised,
+}
+
+impl QueueRefusal {
+    fn classify(stderr: &str) -> Self {
+        let said = stderr.to_ascii_lowercase();
+        let has = |words: &str| said.contains(words);
+        if has("unrecognized subcommand 'queue'")
+            || has("unexpected argument '--thread'")
+            || has("unexpected argument '--message'")
+        {
+            Self::CliWithoutQueue
+        } else if has("thread not found") {
+            Self::ThreadNotFound
+        } else if has("is archived") {
+            Self::ThreadArchived
+        } else if has("ephemeral thread") {
+            Self::ThreadEphemeral
+        } else if has("sub-agent") {
+            Self::SubAgentThread
+        } else if has("app-server daemon is running") || has("does not support thread/queue/add") {
+            Self::ServerConflict
+        } else if has("user message queue is unavailable") {
+            Self::QueueUnavailable
+        } else if has("config.toml") || has("-c overrides") {
+            Self::Config
+        } else if has("not logged in") || has("codex login") {
+            Self::NotLoggedIn
+        } else {
+            Self::Unrecognised
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::CliWithoutQueue => "cli-without-queue",
+            Self::ThreadNotFound => "thread-not-found",
+            Self::ThreadArchived => "thread-archived",
+            Self::ThreadEphemeral => "thread-ephemeral",
+            Self::SubAgentThread => "sub-agent-thread",
+            Self::ServerConflict => "server-conflict",
+            Self::QueueUnavailable => "queue-unavailable",
+            Self::Config => "config-unreadable",
+            Self::NotLoggedIn => "not-logged-in",
+            Self::Unrecognised => "unrecognised",
+        }
+    }
+}
+
+impl QueueFailure {
+    /// The fixed word the log gives this failure.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Start(_) => "start-failed",
+            Self::Timeout => "timeout",
+            Self::Exited { refusal, .. } => refusal.code(),
+        }
+    }
+}
+
+impl std::fmt::Display for QueueFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Start(error) => write!(
+                out,
+                "Codex queue failed: could not start Codex command: {error}"
+            ),
+            Self::Timeout => out.write_str("Codex queue failed: reason=timeout"),
+            Self::Exited { code, refusal } => {
+                match code {
+                    Some(code) => write!(out, "Codex queue failed (exit code {code})")?,
+                    None => out.write_str("Codex queue failed (ended by a signal)")?,
+                }
+                write!(out, ": reason={}", refusal.code())
+            }
+        }
+    }
+}
+
+impl std::error::Error for QueueFailure {}
+
+/// Runs `codex queue`; never keeps its arguments (they hold the message) nor its output.
+async fn queue_call(command: tokio::process::Command) -> Result<(), QueueFailure> {
+    let ran = run(command, false, Duration::from_secs(30))
         .await
-        .map_err(|error| anyhow::anyhow!("Codex queue failed: {error:#}"))?;
-    if !status.success() {
-        bail!("Codex queue failed ({status})");
+        .map_err(|error| match error.downcast::<std::io::Error>() {
+            Ok(error) => QueueFailure::Start(error),
+            Err(_) => QueueFailure::Timeout,
+        })?;
+    if !ran.status.success() {
+        return Err(QueueFailure::Exited {
+            code: ran.status.code(),
+            refusal: QueueRefusal::classify(&String::from_utf8_lossy(&ran.stderr)),
+        });
     }
     Ok(())
+}
+
+/// The failed queue's line: fixed words, the exit code, the OS error kind and number, and the Codex version only.
+fn log_queue_failure(thread: &str, failure: &QueueFailure, installed: Option<(u64, u64, u64)>) {
+    let (exit, kind, os_error) = match failure {
+        QueueFailure::Exited { code, .. } => (*code, None, None),
+        QueueFailure::Start(error) => (None, Some(error.kind()), error.raw_os_error()),
+        QueueFailure::Timeout => (None, None, None),
+    };
+    tracing::warn!(
+        route = "queue_failed",
+        conversation = %IdHash(thread),
+        reason = failure.code(),
+        process.exit.code = exit,
+        kind = kind.map(|kind| format!("{kind:?}")),
+        os_error = os_error,
+        codex.version = installed.map(|(major, minor, patch)| format!("{major}.{minor}.{patch}")),
+        "the message could not be queued for Codex; the delivery fails"
+    );
 }
 
 /// Only typed, allowlisted diagnostics reach the log; arbitrary error chains may contain voice input.
@@ -188,15 +333,19 @@ fn log_steer_fallback(thread: &str, error: &anyhow::Error) {
     );
 }
 
-/// Runs `command` (a Codex CLI call) to its end within `limit`, giving its exit status and, when `capture`, its
-/// output. Started through [`Processes::spawn_tree`], so that on Windows it has no console window of its own (the
-/// daemon has none, and a console program started without one opens a visible window); the program is stopped when
-/// this is dropped or `limit` passes.
-async fn run(
-    mut command: tokio::process::Command,
-    capture: bool,
-    limit: Duration,
-) -> Result<(ExitStatus, Vec<u8>)> {
+/// What a finished Codex CLI call left: its exit status, its stdout when captured, and its stderr (only ever matched
+/// against fixed words, never logged or passed on).
+struct Ran {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Runs `command` (a Codex CLI call) to its end within `limit`, giving its exit status, its stderr and, when
+/// `capture`, its output. Started through [`Processes::spawn_tree`], so that on Windows it has no console window of
+/// its own (the daemon has none, and a console program started without one opens a visible window); the program is
+/// stopped when this is dropped or `limit` passes. A start failure keeps its `io::Error` (for its kind).
+async fn run(mut command: tokio::process::Command, capture: bool, limit: Duration) -> Result<Ran> {
     command
         .stdin(Stdio::null())
         .stdout(if capture {
@@ -204,21 +353,33 @@ async fn run(
         } else {
             Stdio::null()
         })
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let mut child = Processes::spawn_tree(command)
         .await
-        .map_err(|error| anyhow::anyhow!("could not start Codex command: {error}"))?;
+        .map_err(|error| anyhow::Error::new(error).context("could not start Codex command"))?;
     let mut stdout = child.stdout();
+    let mut stderr = child.stderr();
     let finished = tokio::time::timeout(limit, async {
-        let read = async {
+        let read_out = async {
             let mut output = Vec::new();
             if let Some(stdout) = stdout.as_mut() {
                 stdout.read_to_end(&mut output).await?;
             }
             std::io::Result::Ok(output)
         };
-        let (status, output) = tokio::join!(child.wait(), read);
-        Ok::<_, std::io::Error>((status?, output?))
+        let read_err = async {
+            let mut output = Vec::new();
+            if let Some(stderr) = stderr.as_mut() {
+                stderr.read_to_end(&mut output).await?;
+            }
+            std::io::Result::Ok(output)
+        };
+        let (status, stdout, stderr) = tokio::join!(child.wait(), read_out, read_err);
+        Ok::<_, std::io::Error>(Ran {
+            status: status?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
     })
     .await;
     match finished {
@@ -364,23 +525,23 @@ mod tests {
             &program,
             r#"{"play":"script","print":"codex-cli 0.157.0\n","exit":3}"#,
         );
-        let (status, stdout) = run(
+        let ran = run(
             tokio::process::Command::new(&program),
             true,
             Duration::from_secs(30),
         )
         .await
         .unwrap();
-        assert_eq!(status.code(), Some(3));
-        assert_eq!(String::from_utf8_lossy(&stdout), "codex-cli 0.157.0\n");
-        let (_, nothing) = run(
+        assert_eq!(ran.status.code(), Some(3));
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "codex-cli 0.157.0\n");
+        let nothing = run(
             tokio::process::Command::new(&program),
             false,
             Duration::from_secs(30),
         )
         .await
         .unwrap();
-        assert!(nothing.is_empty());
+        assert!(nothing.stdout.is_empty());
         let late = run(tokio::process::Command::new(&program), true, Duration::ZERO).await;
         assert!(late.is_err(), "no time to answer");
     }
