@@ -608,6 +608,7 @@ mod tests {
             client,
             client_capabilities: &Value::Null,
             tool: None,
+            arguments: &Value::Null,
         }
     }
 
