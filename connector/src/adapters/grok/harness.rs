@@ -2,7 +2,7 @@
 //! started this MCP server, reached with the daemon's `SendMessage` (idle or busy; a busy one is queued), and followed
 //! through its `ListSessions` and `ListQueuedTurns`.
 
-use super::{call, canonical, delivery, desktop_route, listen_route, sessions, HOME};
+use super::{call, canonical, delivery, desktop_route, listen_route, sessions, stored, HOME};
 use crate::adapters::envelope;
 use crate::adapters::client_name;
 use crate::adapters::harness::{
@@ -14,7 +14,9 @@ use crate::profile::Profile;
 use anyhow::{anyhow, bail, Result};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::ffi::OsString;
+use std::sync::Mutex;
 use std::future::Future;
 use std::path::Path;
 
@@ -24,11 +26,35 @@ const RUNNING: &str = "AGENT_HOST_SESSION_STATUS_RUNNING";
 /// Grok's sessions, as the connector follows them.
 pub struct Sessions {
     profile: Profile,
+    /// The tags this server gave joins it could not tell the chat of, not yet found in one.
+    tags: Mutex<HashSet<String>>,
 }
 
 impl Sessions {
     pub fn new(profile: Profile) -> Self {
-        Self { profile }
+        Self {
+            profile,
+            tags: Mutex::default(),
+        }
+    }
+
+    /// The one of `several` running chats that makes `call`: the one whose stored turns hold the tag the call names,
+    /// when this server gave it; else a fresh tag, in the refusal the agent calls again with.
+    fn tagged(&self, call: &CallContext, route: &OsString, several: &[String]) -> Result<String> {
+        let mut tags = self.tags.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let named = call.arguments["tag"].as_str().map(str::trim);
+        let Some(tag) = named.filter(|tag| tags.contains(*tag)).map(str::to_owned) else {
+            let tag = uuid::Uuid::new_v4().to_string();
+            tags.insert(tag.clone());
+            tracing::info!(chats = several.len(), "several Grok chats run here: the join asks for a tag");
+            bail!("{}", ask_for_tag(&tag));
+        };
+        drop(tags);
+        let found = block(holding(several, &tag, |id| async move { stored(route, &id).await }))?;
+        if found.is_ok() {
+            self.tags.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&tag);
+        }
+        found
     }
 
     /// Where the daemon of the conversation's window listens.
@@ -152,10 +178,10 @@ fn paths(session: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// The one session of the daemon running the turn that makes the join call: the one running in `cwd`, else, when the
-/// daemon starts this server elsewhere (the Agents Window's does, in its own folder), the only one running. The daemon
-/// serves every window and lists the sessions of past ones too.
-fn running_in(listed: &[Value], cwd: &Path) -> Result<String> {
+/// The sessions of the daemon that may be running the turn that makes the join call: those running in `cwd`, else,
+/// when the daemon starts this server elsewhere (the Agents Window's does, in its own folder), every one running. The
+/// daemon serves every window and lists the sessions of past ones too.
+fn running_in(listed: &[Value], cwd: &Path) -> Vec<String> {
     let cwd = canonical(cwd);
     let running: Vec<&Value> = listed
         .iter()
@@ -166,13 +192,49 @@ fn running_in(listed: &[Value], cwd: &Path) -> Result<String> {
         .copied()
         .filter(|session| paths(session).into_iter().any(|path| folder(path) == cwd))
         .collect();
-    let id = |session: &Value| session["sessionId"].as_str().unwrap_or_default().to_owned();
-    match (here.as_slice(), running.as_slice()) {
-        ([only], _) | ([], [only]) => Ok(id(only)),
-        ([], []) => bail!("Grok has no running turn in this folder to tell which conversation this is"),
-        _ => bail!("Grok has several turns running in this folder: Sidevoice cannot tell which conversation this is"),
-    }
+    let id = |session: &&Value| session["sessionId"].as_str().unwrap_or_default().to_owned();
+    if here.is_empty() { running.iter().map(id).collect() } else { here.iter().map(id).collect() }
 }
+
+/// What a join answers when several chats run here and the call names no tag of this server's: a fresh `tag` for
+/// the agent to call again with. The answer is recorded in the chat's turn, and so is the tag, which then tells it.
+fn ask_for_tag(tag: &str) -> String {
+    format!(
+        "Grok has several chats running in this folder, so Sidevoice cannot tell yet which one this is. Call \
+         voice_connect again now, with the same title and tag \"{tag}\": this answer, recorded in this chat, lets \
+         Sidevoice find it by that tag."
+    )
+}
+
+/// The one of `candidates` whose stored turns hold `tag`; `stored` reads a session's. The daemon stores a step's tool
+/// answers once the step ends, so a chat calling again right away may not have them yet: asked again a few times.
+async fn holding<F, Fut>(candidates: &[String], tag: &str, stored: F) -> Result<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Vec<Vec<u8>>>,
+{
+    for attempt in 0..TAG_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(TAG_RETRY).await;
+        }
+        let mut holders = Vec::new();
+        for id in candidates {
+            if super::holds(&stored(id.clone()).await, tag) {
+                holders.push(id.clone());
+            }
+        }
+        match holders.as_slice() {
+            [only] => return Ok(only.clone()),
+            [] => continue,
+            _ => bail!("several running Grok chats hold this tag: Sidevoice cannot tell which one this is"),
+        }
+    }
+    bail!("no running Grok chat in this folder holds this tag yet: call voice_connect again with the same title and tag")
+}
+
+/// How often, and how far apart, the chats' stored turns are read for a tag.
+const TAG_ATTEMPTS: u32 = 6;
+const TAG_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The `SendMessage` of `text` into `session`. It names no `clientInstanceId`: the daemon runs a turn with the pushed
 /// sign-in of the client it names (`enterTurnOwner`), and Sidevoice pushes none, so naming one fails the turn with
@@ -222,9 +284,15 @@ impl Harness for Sessions {
             Some(id) => id,
             None => {
                 let listed = block(sessions(&route))??;
-                {
-                    let cwd = std::env::current_dir()?;
-                    running_in(&listed, &cwd).inspect_err(|_| log_listed(&listed, &cwd))?
+                let cwd = std::env::current_dir()?;
+                match running_in(&listed, &cwd).as_slice() {
+                    [only] => only.clone(),
+                    [] => {
+                        log_listed(&listed, &cwd);
+                        bail!("Grok has no running turn in this folder to tell which conversation this is")
+                    }
+                    several if call.tool == Some("voice_connect") => self.tagged(call, &route, several)?,
+                    _ => bail!("Grok has several turns running in this folder: Sidevoice cannot tell which conversation this is"),
                 }
             }
         };
@@ -330,25 +398,25 @@ mod tests {
         json!({"sessionId":id,"status":status,"workspace":{"workspacePaths":[folder]}})
     }
 
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| (*id).to_owned()).collect()
+    }
+
     #[test]
-    fn the_running_session_of_the_folder_is_the_conversation() {
+    fn the_running_sessions_of_the_folder_are_the_candidates() {
         let listed = [
             session("old", IDLE, "/work"),
             session("now", RUNNING, "/work"),
             session("elsewhere", RUNNING, "/other"),
         ];
-        assert_eq!(running_in(&listed, Path::new("/work")).unwrap(), "now");
-    }
-
-    #[test]
-    fn no_running_turn_or_two_is_no_conversation() {
-        let idle = [session("old", IDLE, "/work")];
-        assert!(running_in(&idle, Path::new("/work")).is_err());
+        assert_eq!(running_in(&listed, Path::new("/work")), ids(&["now"]));
         let two = [
             session("a", RUNNING, "/work"),
             session("b", RUNNING, "/work"),
+            session("c", RUNNING, "/other"),
         ];
-        assert!(running_in(&two, Path::new("/work")).is_err());
+        assert_eq!(running_in(&two, Path::new("/work")), ids(&["a", "b"]));
+        assert!(running_in(&[session("old", IDLE, "/work")], Path::new("/work")).is_empty());
     }
 
     #[test]
@@ -357,20 +425,64 @@ mod tests {
             session("now", RUNNING, "file:///my%20work"),
             session("other", IDLE, "/my work"),
         ];
-        assert_eq!(running_in(&listed, Path::new("/my work")).unwrap(), "now");
+        assert_eq!(running_in(&listed, Path::new("/my work")), ids(&["now"]));
         let two = [session("a", RUNNING, "file:///w"), session("b", RUNNING, "/w")];
-        assert!(running_in(&two, Path::new("/w")).is_err());
+        assert_eq!(running_in(&two, Path::new("/w")), ids(&["a", "b"]));
     }
 
     #[test]
-    fn the_only_running_turn_is_the_conversation_when_none_is_in_the_folder() {
+    fn every_running_turn_is_a_candidate_when_none_is_in_the_folder() {
         let one = [session("old", IDLE, "/a"), session("now", RUNNING, "/b")];
-        assert_eq!(running_in(&one, Path::new("/")).unwrap(), "now");
+        assert_eq!(running_in(&one, Path::new("/")), ids(&["now"]));
         let bare = json!({"sessionId":"x","status":RUNNING,"workspace":{}});
-        assert_eq!(running_in(&[bare], Path::new("/")).unwrap(), "x");
+        assert_eq!(running_in(&[bare], Path::new("/")), ids(&["x"]));
         let two = [session("a", RUNNING, "/a"), session("b", RUNNING, "/b")];
-        let error = running_in(&two, Path::new("/")).unwrap_err().to_string();
-        assert!(error.contains("several turns"));
+        assert_eq!(running_in(&two, Path::new("/")), ids(&["a", "b"]));
+    }
+
+    #[test]
+    fn the_ask_names_the_tag_to_call_again_with() {
+        let ask = ask_for_tag("t-1");
+        assert!(ask.contains("voice_connect again"));
+        assert!(ask.contains("tag \"t-1\""));
+    }
+
+    /// Stored turns as a daemon would give them: each session's blobs, by id.
+    fn turns<'a>(by_session: &'a [(&'a str, &'a str)]) -> impl Fn(String) -> std::future::Ready<Vec<Vec<u8>>> + 'a {
+        move |id| {
+            std::future::ready(
+                by_session
+                    .iter()
+                    .filter(|(session, _)| *session == id)
+                    .map(|(_, blob)| blob.as_bytes().to_vec())
+                    .collect(),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn the_chat_whose_turns_hold_the_tag_is_the_conversation() {
+        let candidates = ids(&["a", "b"]);
+        let stored = [("a", "step: other answer"), ("b", "step: tag \"t-1\" in answer")];
+        assert_eq!(holding(&candidates, "t-1", turns(&stored)).await.unwrap(), "b");
+        let both = [("a", "t-1"), ("b", "t-1")];
+        let error = holding(&candidates, "t-1", turns(&both)).await.unwrap_err();
+        assert!(error.to_string().contains("several"));
+        let none = [("a", "x"), ("b", "y")];
+        let error = holding(&candidates, "t-1", turns(&none)).await.unwrap_err();
+        assert!(error.to_string().contains("call voice_connect again"));
+    }
+
+    #[tokio::test]
+    async fn a_tag_stored_a_moment_later_is_still_found() {
+        let candidates = ids(&["a", "b"]);
+        let reads = std::sync::atomic::AtomicU32::new(0);
+        let stored = |id: String| {
+            let read = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Each attempt reads both sessions: the tag lands in b's turns by the third attempt.
+            std::future::ready(if id == "b" && read >= 4 { vec![b"t-1".to_vec()] } else { vec![] })
+        };
+        assert_eq!(holding(&candidates, "t-1", stored).await.unwrap(), "b");
     }
 
     #[test]

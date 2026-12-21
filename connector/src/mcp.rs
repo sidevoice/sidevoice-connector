@@ -487,6 +487,7 @@ impl Facade {
             client,
             client_capabilities: client_caps,
             tool,
+            arguments: &Value::Null,
         };
         let identified = self.registry.identify(&context).ok().flatten();
         if identified.is_some() || tool.is_some() {
@@ -663,6 +664,7 @@ impl Facade {
                 client: &client,
                 client_capabilities: &client_caps,
                 tool: Some(name),
+                arguments: &args,
             };
             if let Some(conversation) = self.registry.identify(&call)? {
                 args["conversation"] = json!(conversation.id);
@@ -677,6 +679,7 @@ impl Facade {
                     client: &client,
                     client_capabilities: &client_caps,
                     tool: Some(name),
+                    arguments: &args,
                 };
                 let conversation = self
                     .registry
@@ -1129,6 +1132,7 @@ impl Facade {
                             client: &client,
                             client_capabilities: &client_caps,
                             tool: Some(name),
+                            arguments: &args,
                         };
                         self.registry.identify(&call).ok().flatten()
                     }
@@ -1229,7 +1233,7 @@ impl Facade {
 
 fn tools() -> Vec<Tool> {
     let spec = [
-        ("voice_connect", "Connect this conversation to voice. Only on an explicit request to join or enable voice. What the person says is put into this conversation by itself whenever this harness allows it; when it does not, the reply's voice_in says to read it with get_messages. The reply includes the core's initial_reply_context for speaking first. If its inbound.ok is false, explain inbound's reason and remedy without changing settings unasked.", json!({"title":{"type":"string","minLength":1,"description":"Required, not blank: a short label of what this conversation is about"}}), vec!["title"]),
+        ("voice_connect", "Connect this conversation to voice. Only on an explicit request to join or enable voice. What the person says is put into this conversation by itself whenever this harness allows it; when it does not, the reply's voice_in says to read it with get_messages. The reply includes the core's initial_reply_context for speaking first. If its inbound.ok is false, explain inbound's reason and remedy without changing settings unasked.", json!({"title":{"type":"string","minLength":1,"description":"Required, not blank: a short label of what this conversation is about"},"tag":{"type":"string","description":"Only when a voice_connect answer asks for it: the tag that answer gave"}}), vec!["title"]),
         ("voice_say", "Publish a spoken reply with the session_id, revision and epoch from the message tag. The spoken reply is self-contained: never defer content to the written reply; one reply per message, the whole answer; one topic at a time; follow the style= tag and the server instructions. To speak first, pass conversation and use the initial_reply_context from voice_connect. Replies in one epoch play in publication order: only checkpoints during long work come in between. For an idempotent retry, reuse both event_id and utterance_id unchanged. A reply published while the person is speaking is held: it plays if they say nothing, and their next message says if they did not hear it; held for more than about 30 seconds it is dropped and comes back as an unheard note. A saved reply is not proof it was heard.", json!({"text":{"type":"string"},"session_id":{"type":"string"},"revision":{"type":"integer","minimum":0},"epoch":{"type":"integer","minimum":0},"conversation":{"type":"string","description":"The conversation id voice_connect returned in this chat: to speak first"},"event_id":{"type":"string","description":"Supply with utterance_id and reuse both unchanged on retry"},"utterance_id":{"type":"string","description":"Supply with event_id and reuse both unchanged on retry"},"language":{"type":"string","description":"The language of the reply, as a code: es, en, fr, it, pt or hi are the ones known now; the room decides what it speaks"}}), vec!["text"]),
         ("get_messages", "Call it when voice_connect's voice_in says so, at the start of each turn and between steps, or whenever you expect a message you have not seen. Read, in order, this conversation's input that has not reached it by itself: everything when this harness cannot receive input, otherwise only what injection could not deliver. Messages include stable IDs, full notice evidence, an envelope (tag line) and a journal position. Pass ack_ids only after consuming them. Without an acknowledgement, a claimed message is returned again; after is a journal position, not an acknowledgement.", json!({"conversation":{"type":"string","description":"Conversation id when several chats are joined"},"operation":{"type":"string","description":"get (default) or check"},"after":{"type":"integer","minimum":0},"ack_ids":{"type":"array","items":{"type":"string"}}}), vec![]),
         ("voice_disconnect", "Leave voice. The conversation and its work continue in writing.", json!({"conversation":{"type":"string","description":"Only when several chats of this client are joined: the conversation id voice_connect returned in this chat"}}), vec![]),

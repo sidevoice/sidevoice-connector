@@ -508,6 +508,7 @@ mod tests {
             client,
             client_capabilities: &Value::Null,
             tool: Some("voice_connect"),
+            arguments: &Value::Null,
         }
     }
 

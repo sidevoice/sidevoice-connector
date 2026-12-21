@@ -65,6 +65,8 @@ pub struct CallContext<'a> {
     pub client_capabilities: &'a Value,
     /// The tool called (`voice_connect` when the call joins); `None` outside a tool call, at `initialize`.
     pub tool: Option<&'a str>,
+    /// The tool call's arguments, as the agent stated them; `null` outside a tool call.
+    pub arguments: &'a Value,
 }
 
 /// No environment, `null` for the rest, and no tool: what a fixture leaves unsaid.
@@ -80,6 +82,7 @@ impl Default for CallContext<'_> {
             client: &NULL,
             client_capabilities: &NULL,
             tool: None,
+            arguments: &NULL,
         }
     }
 }

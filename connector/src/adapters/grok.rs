@@ -177,6 +177,34 @@ pub async fn sessions(route: &OsString) -> Result<Vec<Value>> {
         .unwrap_or_default())
 }
 
+/// The blobs of `session`'s latest stored turns, the running one's too (its steps so far: each tool call and its
+/// answer), as `ListSessionTurns` gives them; none when the daemon does not answer.
+pub async fn stored(route: &OsString, session: &str) -> Vec<Vec<u8>> {
+    let turns = call(route, "ListSessionTurns", &json!({"sessionId":session}))
+        .await
+        .unwrap_or(Value::Null);
+    turns["page"]["blobs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|blob| {
+            base64::engine::general_purpose::STANDARD
+                .decode(blob["data"].as_str()?)
+                .ok()
+        })
+        .collect()
+}
+
+/// Whether any of `stored` holds `text`, which is not empty.
+pub fn holds(stored: &[Vec<u8>], text: &str) -> bool {
+    !text.is_empty()
+        && stored.iter().any(|bytes| {
+            bytes
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        })
+}
+
 /// Where each message of `ids` is in `session`: `Some(true)` still queued, `Some(false)` taken by the agent (the
 /// session's stored turns hold it), `None` unknown to the daemon (or it did not answer).
 pub async fn delivery(route: &OsString, session: &str, ids: &[&str]) -> Vec<Option<bool>> {
@@ -195,30 +223,12 @@ pub async fn delivery(route: &OsString, session: &str, ids: &[&str]) -> Vec<Opti
         })
         .collect();
     // A turn's stored blobs carry the message id.
-    let turns = call(route, "ListSessionTurns", &request)
-        .await
-        .unwrap_or(Value::Null);
-    let stored: Vec<Vec<u8>> = turns["page"]["blobs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|blob| {
-            base64::engine::general_purpose::STANDARD
-                .decode(blob["data"].as_str()?)
-                .ok()
-        })
-        .collect();
+    let stored = stored(route, session).await;
     ids.iter()
         .map(|id| {
             if queued.contains(id) {
                 Some(true)
-            } else if !id.is_empty()
-                && stored.iter().any(|bytes| {
-                    bytes
-                        .windows(id.len())
-                        .any(|window| window == id.as_bytes())
-                })
-            {
+            } else if holds(&stored, id) {
                 Some(false)
             } else {
                 None
