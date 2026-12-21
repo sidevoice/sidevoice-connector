@@ -734,9 +734,16 @@ mod tests {
         std::thread::spawn(move || {
             use std::io::{Read, Write};
             for mut stream in listener.incoming().flatten() {
+                // A request can arrive in pieces: read until its head is whole before telling it apart.
+                let mut request = Vec::new();
                 let mut buffer = [0; 2048];
-                let n = stream.read(&mut buffer).unwrap_or(0);
-                let status = if String::from_utf8_lossy(&buffer[..n]).contains(known) {
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                let status = if String::from_utf8_lossy(&request).contains(known) {
                     "200 OK"
                 } else {
                     "404 Not Found"
