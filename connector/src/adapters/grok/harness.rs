@@ -2,7 +2,7 @@
 //! started this MCP server, reached with the daemon's `SendMessage` (idle or busy; a busy one is queued), and followed
 //! through its `ListSessions` and `ListQueuedTurns`.
 
-use super::{call, canonical, delivery, desktop_route, listen_route, sessions, stored, HOME};
+use super::{call, canonical, delivery, desktop_route, listen_route, on_disk, sessions, stored, HOME};
 use crate::adapters::envelope;
 use crate::adapters::client_name;
 use crate::adapters::harness::{
@@ -50,7 +50,12 @@ impl Sessions {
             bail!("{}", ask_for_tag(&tag));
         };
         drop(tags);
-        let found = block(holding(several, &tag, |id| async move { stored(route, &id).await }))?;
+        let home = self.profile.agent_home(HOME.var);
+        let found = block(holding(several, &tag, |id| async move {
+            let mut blobs = stored(route, &id).await;
+            blobs.extend(on_disk(home, &id));
+            blobs
+        }))?;
         if found.is_ok() {
             self.tags.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&tag);
         }
@@ -207,7 +212,8 @@ fn ask_for_tag(tag: &str) -> String {
 }
 
 /// The one of `candidates` whose stored turns hold `tag`; `stored` reads a session's. The daemon stores a step's tool
-/// answers once the step ends, so a chat calling again right away may not have them yet: asked again a few times.
+/// answers once the step ends, and writes them to disk without waiting, so a chat calling again right away may not
+/// have them yet: asked again for up to half a minute, as the Cursor marker was waited for.
 async fn holding<F, Fut>(candidates: &[String], tag: &str, stored: F) -> Result<String>
 where
     F: Fn(String) -> Fut,
@@ -233,7 +239,7 @@ where
 }
 
 /// How often, and how far apart, the chats' stored turns are read for a tag.
-const TAG_ATTEMPTS: u32 = 6;
+const TAG_ATTEMPTS: u32 = 60;
 const TAG_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The `SendMessage` of `text` into `session`. It names no `clientInstanceId`: the daemon runs a turn with the pushed

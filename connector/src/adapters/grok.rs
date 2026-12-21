@@ -195,6 +195,22 @@ pub async fn stored(route: &OsString, session: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// The files `session` is stored in on disk, under any of the daemon folders of Grok's `home`: its database and that
+/// database's write-ahead log, where a running turn's latest steps sit before the daemon's own listing serves them.
+pub fn on_disk(home: &Path, session: &str) -> Vec<Vec<u8>> {
+    if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Vec::new();
+    }
+    daemon_roots(home)
+        .into_iter()
+        .flat_map(|root| {
+            let dir = root.join("sessions").join(session);
+            ["session.sqlite", "session.sqlite-wal"].map(|name| dir.join(name))
+        })
+        .filter_map(|file| std::fs::read(file).ok())
+        .collect()
+}
+
 /// Whether any of `stored` holds `text`, which is not empty.
 pub fn holds(stored: &[Vec<u8>], text: &str) -> bool {
     !text.is_empty()
@@ -240,6 +256,19 @@ pub async fn delivery(route: &OsString, session: &str, ids: &[&str]) -> Vec<Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_on_disk_is_read_from_its_database_and_log_and_only_by_a_plain_id() {
+        let scratch = crate::test_support::temp_dir("grok-on-disk");
+        let home = scratch.path();
+        let dir = home.join("agent-host-daemon/sessions/e2b95cff-af10");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("session.sqlite"), "older steps").unwrap();
+        std::fs::write(dir.join("session.sqlite-wal"), "a step holding tag-1 so far").unwrap();
+        assert!(holds(&on_disk(home, "e2b95cff-af10"), "tag-1"));
+        assert!(!holds(&on_disk(home, "other"), "tag-1"));
+        assert!(on_disk(home, "../agent-host-daemon/sessions/e2b95cff-af10").is_empty());
+    }
 
     fn words(line: &str) -> Vec<String> {
         line.split(' ').map(str::to_owned).collect()
