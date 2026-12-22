@@ -6,8 +6,8 @@
 //! Copilot has no API to put a message into a running session from outside. Its way in is a user extension (an
 //! experimental, public feature): `~/.copilot/extensions/sidevoice/extension.mjs`, which Copilot starts with each
 //! session and which joins it with the SDK's `joinSession`. The connector writes each message as a file into the
-//! session's inbox beside it, and the extension hands it to `session.send`. Copilot has no steering: a message that
-//! arrives during a turn is queued and is read when the turn ends.
+//! session's inbox beside it, and the extension hands it to `session.send` with `mode: "immediate"`: a message that
+//! arrives during a turn steers it (Copilot adds it to the running turn), as the harness suite proves.
 //!
 //! Registration is Copilot's own: `copilot mcp add`, `copilot config experimental on`, and the person's consent to
 //! the extension in `permissions-config.json`. Without the CLI (only VS Code or the app, which read the same home), the
