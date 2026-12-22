@@ -373,7 +373,22 @@ fn write_config(profile: &Profile, config: &Value) -> Result<()> {
 
 /// The entry for this installation.
 fn entry(host: &dyn AgentHost) -> Value {
-    json!({"command":host.command(),"args":host.args(),"env":host.mcp_env()})
+    json!({"command":host.command(),"args":host.args(),"env":mcp_env(host)})
+}
+
+/// The MCP server's environment. OpenClaw starts it with a few variables of its own (`HOME`, `PATH`, ...) and the
+/// entry's, not `OPENCLAW_STATE_DIR`: a state directory the person set is named here, or the server would look for the
+/// Gateway in the default one.
+fn mcp_env(host: &dyn AgentHost) -> BTreeMap<String, String> {
+    let mut env = host.mcp_env();
+    let profile = host.profile();
+    if profile.agent_home_set(STATE_DIR.var) {
+        env.insert(
+            STATE_DIR.var.to_owned(),
+            profile.agent_home(STATE_DIR.var).to_string_lossy().into_owned(),
+        );
+    }
+    env
 }
 
 /// What the configuration says of Sidevoice's entry, with the configuration it was read from.
@@ -404,7 +419,7 @@ fn registration_state(host: &dyn AgentHost) -> Result<(Entry, Value)> {
         && current["enabled"] != false
         && command == host.command()
         && args == host.args()
-        && env == host.mcp_env()
+        && env == mcp_env(host)
     {
         "connected"
     } else {
@@ -576,6 +591,19 @@ mod tests {
             json!({"role":"assistant","content":"text"})
         ])));
         assert!(!is_joining(&json!({})));
+    }
+
+    #[test]
+    fn a_state_directory_the_person_set_is_handed_to_the_mcp_server() {
+        // OpenClaw starts its MCP servers with the entry's environment, not its own OPENCLAW_STATE_DIR: without it in
+        // the entry, the server looks for the Gateway in ~/.openclaw.
+        let scratch = crate::test_support::temp_dir("openclaw-env");
+        let profile = Profile::for_test(scratch.path(), &super::super::Registry::homes());
+        let state = profile.agent_home(STATE_DIR.var).to_string_lossy().into_owned();
+        let host = super::super::registration::TestHost(profile);
+        assert_eq!(entry(&host)["env"][STATE_DIR.var], state.as_str());
+        change(&host, true).unwrap();
+        assert_eq!(registration_state(&host).unwrap().0.registration, "connected");
     }
 
     #[test]
