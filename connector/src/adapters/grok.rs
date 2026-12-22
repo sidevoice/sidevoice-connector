@@ -177,13 +177,14 @@ pub async fn sessions(route: &OsString) -> Result<Vec<Value>> {
         .unwrap_or_default())
 }
 
-/// The blobs of `session`'s latest stored turns, the running one's too (its steps so far: each tool call and its
-/// answer), as `ListSessionTurns` gives them; none when the daemon does not answer.
-pub async fn stored(route: &OsString, session: &str) -> Vec<Vec<u8>> {
+/// The blobs of `session`'s latest stored turns, as `ListSessionTurns` gives them (none when the daemon does not
+/// answer), and the session's files in Grok's `home` ([`on_disk`]): the listing does not serve a running turn's
+/// latest steps yet (the turn a steered or just started message opens, a tool answer just given), the files have them.
+pub async fn stored(route: &OsString, home: &Path, session: &str) -> Vec<Vec<u8>> {
     let turns = call(route, "ListSessionTurns", &json!({"sessionId":session}))
         .await
         .unwrap_or(Value::Null);
-    turns["page"]["blobs"]
+    let mut blobs: Vec<Vec<u8>> = turns["page"]["blobs"]
         .as_array()
         .into_iter()
         .flatten()
@@ -192,7 +193,9 @@ pub async fn stored(route: &OsString, session: &str) -> Vec<Vec<u8>> {
                 .decode(blob["data"].as_str()?)
                 .ok()
         })
-        .collect()
+        .collect();
+    blobs.extend(on_disk(home, session));
+    blobs
 }
 
 /// The files `session` is stored in on disk, under any of the daemon folders of Grok's `home`: its database and that
@@ -222,8 +225,9 @@ pub fn holds(stored: &[Vec<u8>], text: &str) -> bool {
 }
 
 /// Where each message of `ids` is in `session`: `Some(true)` still queued, `Some(false)` taken by the agent (the
-/// session's stored turns hold it), `None` unknown to the daemon (or it did not answer).
-pub async fn delivery(route: &OsString, session: &str, ids: &[&str]) -> Vec<Option<bool>> {
+/// session's stored turns, as [`stored`] reads them from the daemon and Grok's `home`, hold it), `None` unknown to
+/// the daemon (or it did not answer).
+pub async fn delivery(route: &OsString, home: &Path, session: &str, ids: &[&str]) -> Vec<Option<bool>> {
     let request = json!({"sessionId":session});
     // Queued first: a later failure of the stored turns must not make a queued message read as unknown (and be sent again).
     let Ok(queued) = call(route, "ListQueuedTurns", &request).await else {
@@ -238,8 +242,8 @@ pub async fn delivery(route: &OsString, session: &str, ids: &[&str]) -> Vec<Opti
                 .and_then(Value::as_str)
         })
         .collect();
-    // A turn's stored blobs carry the message id.
-    let stored = stored(route, session).await;
+    // A turn's stored blobs carry the message id (its `user_message_id`, a steered message's turn too).
+    let stored = stored(route, home, session).await;
     ids.iter()
         .map(|id| {
             if queued.contains(id) {
@@ -268,6 +272,18 @@ mod tests {
         assert!(holds(&on_disk(home, "e2b95cff-af10"), "tag-1"));
         assert!(!holds(&on_disk(home, "other"), "tag-1"));
         assert!(on_disk(home, "../agent-host-daemon/sessions/e2b95cff-af10").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_running_turns_message_is_stored_when_only_its_session_files_hold_it() {
+        let scratch = crate::test_support::temp_dir("grok-stored");
+        let home = scratch.path();
+        let dir = home.join("agent-host-daemon-nightly/sessions/s-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("session.sqlite-wal"), "turn of message id-1").unwrap();
+        let no_daemon = home.join("daemon.sock").into_os_string();
+        assert!(holds(&stored(&no_daemon, home, "s-1").await, "id-1"));
+        assert!(!holds(&stored(&no_daemon, home, "s-2").await, "id-1"));
     }
 
     fn words(line: &str) -> Vec<String> {
