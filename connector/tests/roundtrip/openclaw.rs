@@ -6,30 +6,30 @@
 //! `SIDEVOICE_TEST_OPENCLAW_PORT`: the Gateway's port (default 40180).
 
 use super::driver::{World, MODEL};
-use super::support::{connector_ipc, until, Process};
+use super::support::{until, LocalStream, Process};
 use serde_json::json;
 use sidevoice_connector::adapters::openclaw::request;
+use sidevoice_connector::platform::ipc::Endpoint;
 use std::any::Any;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::Stdio;
 
-/// Prints the stack of a realpath of a bare drive (`C:`) to stderr, then lets the call go on.
-#[cfg(windows)]
-const BARE_DRIVE_REALPATH: &str = r#"
-const fs = require("node:fs");
-const bare = (p) => typeof p === "string" && /^[A-Za-z]:$/.test(p);
-const trace = (p) => { if (bare(p)) process.stderr.write(`realpath of a bare drive ${p}: ${new Error().stack}\n`); };
-const wrap = (owner, name) => {
-  const original = owner[name];
-  const wrapped = function (p, ...rest) { trace(p); return original.call(this, p, ...rest); };
-  owner[name] = Object.assign(wrapped, original);
-};
-wrap(fs.realpathSync, "native");
-wrap(fs.realpath, "native");
-wrap(fs, "realpathSync");
-wrap(fs, "realpath");
-wrap(fs.promises, "realpath");
-require("node:module").syncBuiltinESMExports();
-"#;
+/// A client of the connector at `endpoint`, held open: a connector with a client does not stop for being idle. Any
+/// request but a status makes it one; this one asks for the messages of no conversation.
+fn hold(endpoint: &Endpoint) -> LocalStream {
+    let mut stream = LocalStream::connect(endpoint).expect("the connector");
+    writeln!(
+        stream,
+        "{}",
+        json!({"id": 1, "method": "get_messages", "params": {}})
+    )
+    .unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut answer = String::new();
+    BufReader::new(&mut stream).read_line(&mut answer).unwrap();
+    stream
+}
 
 fn join(world: &World) -> (String, Box<dyn Any>) {
     let program = std::env::var_os("SIDEVOICE_TEST_OPENCLAW")
@@ -58,25 +58,22 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
         )),
     )
     .unwrap();
+    // OpenClaw is given the profile's directories as plain paths: the suite's are canonical, on Windows verbatim
+    // (`\\?\C:\...`), and OpenClaw (Node) cuts such a path down to a bare drive and fails on it ("EISDIR: illegal
+    // operation on a directory, realpath 'C:'"). A person's are plain.
     let openclaw = |args: &[&str]| {
         let mut command = world.profile.command(&program);
+        for (name, value) in world.profile.env() {
+            command.env(name, dunce::simplified(Path::new(&value)));
+        }
         command.env("PATH", &path).args(args);
         command
     };
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut onboard = openclaw(&[]);
-    // Temporary, Windows only: onboard fails there with "EISDIR: illegal operation on a directory, realpath 'C:'"
-    // (openclaw@2026.12.15) and prints no stack. This prints the stack of every realpath of a bare drive.
-    #[cfg(windows)]
-    {
-        let preload = world.profile.root.join("bare-drive-realpath.cjs");
-        std::fs::write(&preload, BARE_DRIVE_REALPATH).unwrap();
-        onboard.env(
-            "NODE_OPTIONS",
-            format!("--require \"{}\"", preload.display()),
-        );
-    }
-    let onboarded = onboard
+    // The connector stops after 15 s with no client and no binding, and the Gateway can take longer to start. Held,
+    // this client keeps the profile's connector up, so the agent's MCP server finds it and does not start one of its
+    // own inside OpenClaw's tree: on Linux OpenClaw ends its MCP server's descendants with it, that connector too.
+    let held = hold(&world.profile.connector_endpoint());
+    let onboarded = openclaw(&[])
         .args([
             "onboard",
             "--non-interactive",
@@ -122,7 +119,7 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
     let log = world.profile.root.join("gateway.log");
     let out = std::fs::File::create(&log).unwrap();
     let gateway = openclaw(&["gateway", "run", "--port", &port.to_string()])
-        .current_dir(&world.profile.root)
+        .current_dir(dunce::simplified(&world.profile.root))
         .stdin(Stdio::null())
         .stdout(out.try_clone().unwrap())
         .stderr(out)
@@ -136,11 +133,6 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
             .then_some(())
     });
 
-    // The Gateway takes longer to start than an unmanaged connector waits for a client (15 s): one that has stopped is
-    // started again, so the agent's MCP server finds it and does not start one of its own inside OpenClaw's tree.
-    let connector = connector_ipc(&world.profile.connector_endpoint(), "status")
-        .is_none()
-        .then(|| world.profile.start_connector());
     let key = request(port, token, "sessions.create", json!({"agentId":"main"})).unwrap()["key"]
         .as_str()
         .expect("the session's key")
@@ -168,7 +160,7 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
                 .is_some_and(|messages| messages.len() >= 4))
         .then_some(())
     });
-    (key, Box::new((gateway, connector)))
+    (key, Box::new((gateway, held)))
 }
 
 #[test]
