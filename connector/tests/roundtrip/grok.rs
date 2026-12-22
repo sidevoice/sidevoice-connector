@@ -3,6 +3,9 @@
 //! API is the mock's chat completions, set as Grok's only model in its private home; the connector registers its
 //! server with `grok mcp add` (`config.toml` in that home).
 //!
+//! Busy delivery: steer, in both shapes. The connector hands a message that arrives during a turn to that turn (the
+//! daemon's `injectContextAction`, its own send-now steer); asserted by [`driver::run`].
+//!
 //! Unix only: Grok's daemon listens at a named pipe on Windows, which this test does not drive.
 //!
 //! `SIDEVOICE_TEST_GROK`: the `grok` program (default: `~/.grok/bin/grok`, else `PATH`). `SIDEVOICE_TEST_TMUX`: `tmux`.

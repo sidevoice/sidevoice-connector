@@ -1,6 +1,9 @@
 //! Claude Code: headless (`claude -p --input-format stream-json`), which keeps the messaging socket the connector
-//! injects through for the life of the process and takes an injected message as a new turn, even while one runs.
+//! injects through for the life of the process and takes an injected message even while a turn runs.
 //! The model API is the mock's Anthropic Messages endpoint (`ANTHROPIC_BASE_URL`); the key is a dummy.
+//!
+//! Busy delivery: steer. Claude Code holds a message that arrives during a turn as a queued command and adds it to
+//! that turn before its next model call; asserted by [`driver::run`].
 //!
 //! `SIDEVOICE_TEST_CLAUDE_BIN`: the `claude` program (default: on `PATH`, where npm's `.cmd` shim counts on Windows).
 
