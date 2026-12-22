@@ -36,7 +36,7 @@ fn session(world: &World) -> Session {
     .unwrap();
     // The connector adds its entry to this file (and must keep the provider).
     world.register("opencode", program.parent().unwrap());
-    let state = root.join("home/.local/state");
+    let state = world.profile.agent_home("XDG_STATE_HOME");
     let opencode = |args: &[&str]| {
         let output = world
             .profile

@@ -76,7 +76,10 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
     );
     world.register("openclaw", program.parent().unwrap());
     // The MCP tools are in the request, not behind OpenClaw's Tool Search: the mock calls them by name.
-    let file = world.profile.root.join("home/.openclaw/openclaw.json");
+    let file = world
+        .profile
+        .agent_home("OPENCLAW_STATE_DIR")
+        .join("openclaw.json");
     let mut config: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     config["tools"]["toolSearch"] = json!(false);
