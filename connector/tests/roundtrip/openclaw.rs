@@ -71,8 +71,9 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
     .unwrap();
     assert!(
         onboarded.status.success(),
-        "onboard: {}",
-        String::from_utf8_lossy(&onboarded.stdout)
+        "onboard: {}{}",
+        String::from_utf8_lossy(&onboarded.stdout),
+        String::from_utf8_lossy(&onboarded.stderr)
     );
     world.register("openclaw", program.parent().unwrap());
     // The MCP tools are in the request, not behind OpenClaw's Tool Search: the mock calls them by name.
