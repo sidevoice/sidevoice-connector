@@ -12,6 +12,25 @@ use sidevoice_connector::adapters::openclaw::request;
 use std::any::Any;
 use std::process::Stdio;
 
+/// Prints the stack of a realpath of a bare drive (`C:`) to stderr, then lets the call go on.
+#[cfg(windows)]
+const BARE_DRIVE_REALPATH: &str = r#"
+const fs = require("node:fs");
+const bare = (p) => typeof p === "string" && /^[A-Za-z]:$/.test(p);
+const trace = (p) => { if (bare(p)) process.stderr.write(`realpath of a bare drive ${p}: ${new Error().stack}\n`); };
+const wrap = (owner, name) => {
+  const original = owner[name];
+  const wrapped = function (p, ...rest) { trace(p); return original.call(this, p, ...rest); };
+  owner[name] = Object.assign(wrapped, original);
+};
+wrap(fs.realpathSync, "native");
+wrap(fs.realpath, "native");
+wrap(fs, "realpathSync");
+wrap(fs, "realpath");
+wrap(fs.promises, "realpath");
+require("node:module").syncBuiltinESMExports();
+"#;
+
 fn join(world: &World) -> (String, Box<dyn Any>) {
     let program = std::env::var_os("SIDEVOICE_TEST_OPENCLAW")
         .map(Into::into)
@@ -44,31 +63,45 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
         command.env("PATH", &path).args(args);
         command
     };
-    let onboarded = openclaw(&[
-        "onboard",
-        "--non-interactive",
-        "--accept-risk",
-        "--skip-health",
-        "--skip-daemon",
-        "--skip-bootstrap",
-        "--auth-choice",
-        "custom-api-key",
-        "--custom-no-auth",
-        "--custom-model-id",
-        MODEL,
-        "--gateway-auth",
-        "token",
-        "--gateway-token",
-        token,
-    ])
-    .args([
-        "--custom-base-url",
-        &format!("{}/v1", world.mock.url),
-        "--gateway-port",
-        &port.to_string(),
-    ])
-    .output()
-    .unwrap();
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut onboard = openclaw(&[]);
+    // Temporary, Windows only: onboard fails there with "EISDIR: illegal operation on a directory, realpath 'C:'"
+    // (openclaw@2026.12.15) and prints no stack. This prints the stack of every realpath of a bare drive.
+    #[cfg(windows)]
+    {
+        let preload = world.profile.root.join("bare-drive-realpath.cjs");
+        std::fs::write(&preload, BARE_DRIVE_REALPATH).unwrap();
+        onboard.env(
+            "NODE_OPTIONS",
+            format!("--require \"{}\"", preload.display()),
+        );
+    }
+    let onboarded = onboard
+        .args([
+            "onboard",
+            "--non-interactive",
+            "--accept-risk",
+            "--skip-health",
+            "--skip-daemon",
+            "--skip-bootstrap",
+            "--auth-choice",
+            "custom-api-key",
+            "--custom-no-auth",
+            "--custom-model-id",
+            MODEL,
+            "--gateway-auth",
+            "token",
+            "--gateway-token",
+            token,
+        ])
+        .args([
+            "--custom-base-url",
+            &format!("{}/v1", world.mock.url),
+            "--gateway-port",
+            &port.to_string(),
+        ])
+        .output()
+        .unwrap();
     assert!(
         onboarded.status.success(),
         "onboard: {}{}",
