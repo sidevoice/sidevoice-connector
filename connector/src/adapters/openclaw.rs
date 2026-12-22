@@ -377,17 +377,14 @@ fn entry(host: &dyn AgentHost) -> Value {
 }
 
 /// The MCP server's environment. OpenClaw starts it with a few variables of its own (`HOME`, `PATH`, ...) and the
-/// entry's, not `OPENCLAW_STATE_DIR`: a state directory the person set is named here, or the server would look for the
-/// Gateway in the default one.
+/// entry's, not `OPENCLAW_STATE_DIR`: the state directory whose `openclaw.json` holds this entry is always named here,
+/// so the server reads the Gateway from the same file, and a shell and the service that resolve it agree on the entry.
 fn mcp_env(host: &dyn AgentHost) -> BTreeMap<String, String> {
     let mut env = host.mcp_env();
-    let profile = host.profile();
-    if profile.agent_home_set(STATE_DIR.var) {
-        env.insert(
-            STATE_DIR.var.to_owned(),
-            profile.agent_home(STATE_DIR.var).to_string_lossy().into_owned(),
-        );
-    }
+    env.insert(
+        STATE_DIR.var.to_owned(),
+        host.profile().agent_home(STATE_DIR.var).to_string_lossy().into_owned(),
+    );
     env
 }
 
@@ -594,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_directory_the_person_set_is_handed_to_the_mcp_server() {
+    fn the_state_directory_is_handed_to_the_mcp_server() {
         // OpenClaw starts its MCP servers with the entry's environment, not its own OPENCLAW_STATE_DIR: without it in
         // the entry, the server looks for the Gateway in ~/.openclaw.
         let scratch = crate::test_support::temp_dir("openclaw-env");
