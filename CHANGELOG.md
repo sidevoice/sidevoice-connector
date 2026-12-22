@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.23.2](https://github.com/sidevoice/sidevoice-connector/compare/v0.23.1...v0.23.2) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **adapters:** remove Cursor (now Grok Build) ([#419](https://github.com/sidevoice/sidevoice-connector/issues/419))
+* **mcp:** voice_connect requires a title ([#425](https://github.com/sidevoice/sidevoice-connector/issues/425))
+
+### Features
+
+* **adapters:** each adapter sends its agent's name and logo to the app ([#448](https://github.com/sidevoice/sidevoice-connector/issues/448)) ([1e4ce01](https://github.com/sidevoice/sidevoice-connector/commit/1e4ce01a12868692f47d0a4737852ad62a876eb0))
+* **adapters:** GitHub Copilot CLI through a user extension ([#416](https://github.com/sidevoice/sidevoice-connector/issues/416)) ([b220ad6](https://github.com/sidevoice/sidevoice-connector/commit/b220ad63a7150eb234279b4668e4935954465889))
+* **adapters:** Grok Build 2.0 through its agent-host daemon ([#413](https://github.com/sidevoice/sidevoice-connector/issues/413)) ([11dba58](https://github.com/sidevoice/sidevoice-connector/commit/11dba58dbe607211259361b49d4b94b6bcb41790))
+* **adapters:** Grok Build's desktop app without its CLI ([#442](https://github.com/sidevoice/sidevoice-connector/issues/442)) ([dfbe91d](https://github.com/sidevoice/sidevoice-connector/commit/dfbe91dccb22d933491db5b5f2b5734d66003beb))
+* **adapters:** official logos for copilot, opencode, grok and openclaw ([#450](https://github.com/sidevoice/sidevoice-connector/issues/450)) ([62c11b7](https://github.com/sidevoice/sidevoice-connector/commit/62c11b72e2040c3feaa48bee62eafa8e5691add2))
+* **adapters:** OpenClaw through its Gateway ([#418](https://github.com/sidevoice/sidevoice-connector/issues/418)) ([bdf15cf](https://github.com/sidevoice/sidevoice-connector/commit/bdf15cffa215653861b414f289eed173e16f2e45))
+* **adapters:** OpenCode 2 through its background service ([#412](https://github.com/sidevoice/sidevoice-connector/issues/412)) ([7342c45](https://github.com/sidevoice/sidevoice-connector/commit/7342c453d13284635b9211555d65c8a39cad78d4))
+* **mcp:** a call that names no chat is identified by itself ([#433](https://github.com/sidevoice/sidevoice-connector/issues/433)) ([9dce6f6](https://github.com/sidevoice/sidevoice-connector/commit/9dce6f6eece3980a3919c64d7afc843b1f94bdd0))
+* **mcp:** voice_connect requires a title ([#425](https://github.com/sidevoice/sidevoice-connector/issues/425)) ([fcce371](https://github.com/sidevoice/sidevoice-connector/commit/fcce3713d7a4056c496f57e6305de32da13b71ed))
+* **platform:** read a process's argument list ([#427](https://github.com/sidevoice/sidevoice-connector/issues/427)) ([546378d](https://github.com/sidevoice/sidevoice-connector/commit/546378d209275d30fe1a23d10052ca914ea1ec28))
+
+
+### Bug Fixes
+
+* **adapters:** follow Codex's control-socket symlink when steering ([#415](https://github.com/sidevoice/sidevoice-connector/issues/415)) ([2ebb31c](https://github.com/sidevoice/sidevoice-connector/commit/2ebb31c16bcaeca72faba4b9a42cf9f011bd5571))
+* **claude:** find Claude Code in the macOS desktop app and follow its permission mode ([#443](https://github.com/sidevoice/sidevoice-connector/issues/443)) ([12eab3b](https://github.com/sidevoice/sidevoice-connector/commit/12eab3bf6989d3e15bfc7ebfbe4f90c14eda5946))
+* **codex:** say why codex queue refused a message ([#452](https://github.com/sidevoice/sidevoice-connector/issues/452)) ([5b5afc2](https://github.com/sidevoice/sidevoice-connector/commit/5b5afc23df31e5f8c432cb320b9ac6179143c64d))
+* **copilot:** detect and register without the CLI for VS Code and the Copilot app ([#444](https://github.com/sidevoice/sidevoice-connector/issues/444)) ([3c0a4b3](https://github.com/sidevoice/sidevoice-connector/commit/3c0a4b3bc8c09b7eaa76625363b5ea5284c40a28))
+* **daemon:** check receipt before reporting a conversation idle ([#426](https://github.com/sidevoice/sidevoice-connector/issues/426)) ([bfcbcae](https://github.com/sidevoice/sidevoice-connector/commit/bfcbcae2e8251aebebd3e0e4050096cefb7f40e7))
+* **deps:** core 0.22.0 ([#462](https://github.com/sidevoice/sidevoice-connector/issues/462)) ([20dc139](https://github.com/sidevoice/sidevoice-connector/commit/20dc139e63500101c6b2e66360fcb1ff8e1f595a))
+* **grok:** find a chat's tag in its session files and wait up to 30 s ([#455](https://github.com/sidevoice/sidevoice-connector/issues/455)) ([6fe69cb](https://github.com/sidevoice/sidevoice-connector/commit/6fe69cba70b296a15b906fa3f048885fc4fe93ac))
+* **grok:** read a running turn's message from the session files for read receipts ([#456](https://github.com/sidevoice/sidevoice-connector/issues/456)) ([a108bfb](https://github.com/sidevoice/sidevoice-connector/commit/a108bfbcdd0eeb145fc80f9885b2ff638e9a209b))
+* **grok:** read the session files of a CLI or standalone daemon too ([#460](https://github.com/sidevoice/sidevoice-connector/issues/460)) ([3d04bc0](https://github.com/sidevoice/sidevoice-connector/commit/3d04bc08175b9c09838cebf1c40f38a465e5e28f))
+* **grok:** send voice messages as the session's own signed-in owner ([#451](https://github.com/sidevoice/sidevoice-connector/issues/451)) ([c2a9d81](https://github.com/sidevoice/sidevoice-connector/commit/c2a9d81f97241f5a6645159062eef8deaca9219e))
+* **grok:** steer a message into the chat's running turn ([#457](https://github.com/sidevoice/sidevoice-connector/issues/457)) ([e7ee88f](https://github.com/sidevoice/sidevoice-connector/commit/e7ee88faa5660719a02381ae8dadbe33cf2dc190))
+* **grok:** tell a desktop chat among several running ones by a tag it states ([#453](https://github.com/sidevoice/sidevoice-connector/issues/453)) ([79a6e4e](https://github.com/sidevoice/sidevoice-connector/commit/79a6e4eabf700211f785deb91165505c9848bc1d))
+* **grok:** tell the conversation of the Agents Window by its only running turn ([#447](https://github.com/sidevoice/sidevoice-connector/issues/447)) ([0c2badd](https://github.com/sidevoice/sidevoice-connector/commit/0c2badd74b86e44a3687770840a79e7a316e3187))
+* **mcp:** say "this client" where it said "this window" ([#429](https://github.com/sidevoice/sidevoice-connector/issues/429)) ([4d7824b](https://github.com/sidevoice/sidevoice-connector/commit/4d7824b7a6822373eee68b34bed2176c4070657b))
+* **opencode:** detect the desktop app and the CLI outside the login PATH ([#445](https://github.com/sidevoice/sidevoice-connector/issues/445)) ([752a9cc](https://github.com/sidevoice/sidevoice-connector/commit/752a9cc87a62ffa1f34180b446958f622a50055f))
+
+
+### Miscellaneous Chores
+
+* release 0.23.2 ([#463](https://github.com/sidevoice/sidevoice-connector/issues/463)) ([1d41b8c](https://github.com/sidevoice/sidevoice-connector/commit/1d41b8cb1cc5db09c3cfdaa1a1e8ad3db914f896))
+
+
+### Code Refactoring
+
+* **adapters:** remove Cursor (now Grok Build) ([#419](https://github.com/sidevoice/sidevoice-connector/issues/419)) ([9e4c657](https://github.com/sidevoice/sidevoice-connector/commit/9e4c65731e2c05f29babdc0a1822d7fb0041d598))
+
 ## [0.23.1](https://github.com/sidevoice/sidevoice-connector/compare/v0.23.0...v0.23.1) (2026-12-14)
 
 
