@@ -4,7 +4,9 @@
 //! the private config.
 //!
 //! `SIDEVOICE_TEST_OPENCODE`: the `opencode` program (default: `target/opencode` as `npm i --prefix target/opencode
-//! @opencode/cli` leaves it, else `PATH`). `SIDEVOICE_TEST_OPENCODE_PORT`: the service's port (default: its own).
+//! @opencode/cli` leaves it, else `PATH`). On Windows the connector finds it only on the login PATH, which it reads from
+//! the registry: there it must be installed where a person's is (`npm i -g`), not in `target/opencode`.
+//! `SIDEVOICE_TEST_OPENCODE_PORT`: the service's port (default: its own).
 
 use super::driver::{World, MODEL};
 use super::support::until;
