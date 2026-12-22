@@ -198,13 +198,29 @@ pub async fn stored(route: &OsString, home: &Path, session: &str) -> Vec<Vec<u8>
     blobs
 }
 
-/// The files `session` is stored in on disk, under any of the daemon folders of Grok's `home`: its database and that
-/// database's write-ahead log, where a running turn's latest steps sit before the daemon's own listing serves them.
+/// Every directory of Grok's `home` a daemon keeps its sessions in: the desktop app's ([`daemon_roots`]), and the one
+/// a daemon of the CLI or of `grok agent-host run` keeps them in (its blobs folder: `agent-host`, or `daemon/run/*`
+/// under strict and custom profiles).
+fn session_roots(home: &Path) -> Vec<PathBuf> {
+    let profiles = std::fs::read_dir(home.join("daemon/run"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path());
+    let mut roots = vec![home.join("agent-host")];
+    roots.extend(profiles);
+    roots.extend(daemon_roots(home));
+    roots
+}
+
+/// The files `session` is stored in on disk, under any of the daemon folders of Grok's `home` ([`session_roots`]): its
+/// database and that database's write-ahead log, where a running turn's latest steps sit before the daemon's own
+/// listing serves them.
 pub fn on_disk(home: &Path, session: &str) -> Vec<Vec<u8>> {
     if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Vec::new();
     }
-    daemon_roots(home)
+    session_roots(home)
         .into_iter()
         .flat_map(|root| {
             let dir = root.join("sessions").join(session);
@@ -272,6 +288,18 @@ mod tests {
         assert!(holds(&on_disk(home, "e2b95cff-af10"), "tag-1"));
         assert!(!holds(&on_disk(home, "other"), "tag-1"));
         assert!(on_disk(home, "../agent-host-daemon/sessions/e2b95cff-af10").is_empty());
+    }
+
+    #[test]
+    fn a_session_of_a_cli_or_standalone_daemon_is_read_from_its_blobs_folder() {
+        let scratch = crate::test_support::temp_dir("grok-cli-on-disk");
+        let home = scratch.path();
+        for (root, id) in [("agent-host", "cli-1"), ("daemon/run/strict", "strict-1")] {
+            let dir = home.join(root).join("sessions").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("session.sqlite-wal"), format!("a step holding tag of {id}")).unwrap();
+            assert!(holds(&on_disk(home, id), &format!("tag of {id}")));
+        }
     }
 
     #[tokio::test]
