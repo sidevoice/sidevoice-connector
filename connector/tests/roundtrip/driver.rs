@@ -192,7 +192,7 @@ pub fn run(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
 
 /// [`run`] for a harness that holds a message that arrives during a turn for a new one (queue only): the busy step
 /// asserts the mock saw it open a new turn, after the running one's answer.
-#[allow(dead_code)] // the queue-only adapters (Copilot, Grok Build, ...) call it from their own branches
+#[allow(dead_code)] // the queue-only adapters (Copilot, ...) call it from their own branches
 pub fn run_queued(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
     suite(id, join, Route::Queued);
 }

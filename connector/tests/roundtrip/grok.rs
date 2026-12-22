@@ -139,5 +139,5 @@ fn session(file: &Path, cwd: &Path) -> Option<String> {
 #[test]
 #[ignore = "needs the pinned core and Grok Build 2.0: see the header of main.rs"]
 fn grok() {
-    driver::run_queued("grok", join);
+    driver::run("grok", join);
 }
