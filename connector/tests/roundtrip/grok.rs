@@ -27,8 +27,8 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
         ..Hooks::default()
     });
     let program = program();
-    // Grok's home is its default, `~/.grok` of the profile's own `HOME`.
-    let home = world.profile.root.join("home/.grok");
+    // Grok's home: the profile's `GROK_HOME`, which the connector is given too.
+    let home = world.profile.agent_home("GROK_HOME");
     private_dir(&home);
     std::fs::write(
         home.join("config.toml"),

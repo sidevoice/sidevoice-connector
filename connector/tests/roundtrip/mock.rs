@@ -7,7 +7,7 @@
 //! - `RT-<token>` (not answered yet): call `voice_say` with the token, and the `session_id`, `revision` and `epoch` of
 //!   the message's `[sidevoice ...]` tag line;
 //! - `SLOW`: wait [`SLOW`], then call `voice_say` with `SLOW-step`: a turn that stays busy while a message is injected;
-//! - `JOIN`: call `voice_connect`;
+//! - `JOIN`: call `voice_connect`, with the title it requires;
 //! - anything else, and every request without those tools (title generation, quota probes): the text `mock reply`.
 //!
 //! The mock also records how each `RT-<token>` first reached the model: [`Route::Steered`] when the request that
@@ -271,7 +271,11 @@ fn script(request: &Request, done: &mut HashSet<String>, hooks: Hooks) -> (Reply
         let (name, args, wait) = match (token(words), words) {
             (Some(token), _) => ("voice_say", say(&token), THINK),
             (None, words) if words.contains("SLOW") => ("voice_say", say("SLOW-step"), SLOW),
-            (None, words) if words.contains("JOIN") => ("voice_connect", json!({}), Duration::ZERO),
+            (None, words) if words.contains("JOIN") => (
+                "voice_connect",
+                json!({"title": "round trip"}),
+                Duration::ZERO,
+            ),
             _ => continue,
         };
         let (name, args) = (hooks.wrap)(name, args);

@@ -18,7 +18,7 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
     let program = std::env::var_os("SIDEVOICE_TEST_COPILOT")
         .map(Into::into)
         .unwrap_or_else(|| which::which("copilot").expect("no `copilot` on PATH"));
-    let home = world.profile.root.join("home/.copilot");
+    let home = world.profile.agent_home("COPILOT_HOME");
     let cwd = world.profile.root.clone();
     // Copilot's launcher is a Node script: the directory of the CLI the connector finds holds node beside it.
     let bin = world.profile.root.join("bin");
