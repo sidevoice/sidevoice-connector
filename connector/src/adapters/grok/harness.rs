@@ -2,7 +2,7 @@
 //! started this MCP server, reached with the daemon's `SendMessage` (idle or busy; a busy one is queued), and followed
 //! through its `ListSessions` and `ListQueuedTurns`.
 
-use super::{call, canonical, delivery, desktop_route, listen_route, on_disk, sessions, stored, HOME};
+use super::{call, canonical, delivery, desktop_route, listen_route, sessions, stored, HOME};
 use crate::adapters::envelope;
 use crate::adapters::client_name;
 use crate::adapters::harness::{
@@ -51,11 +51,7 @@ impl Sessions {
         };
         drop(tags);
         let home = self.profile.agent_home(HOME.var);
-        let found = block(holding(several, &tag, |id| async move {
-            let mut blobs = stored(route, &id).await;
-            blobs.extend(on_disk(home, &id));
-            blobs
-        }))?;
+        let found = block(holding(several, &tag, |id| async move { stored(route, home, &id).await }))?;
         if found.is_ok() {
             self.tags.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&tag);
         }
@@ -335,7 +331,7 @@ impl Harness for Sessions {
                 Ok(_) => Sent::Accepted,
                 // A call that timed out after its body went may have been taken: refusing it would have the turn sent twice.
                 Err(error) => match message["message_id"].as_str() {
-                    Some(id) if delivery(&route, &conversation.id, &[id]).await[0].is_some() => {
+                    Some(id) if delivery(&route, self.profile.agent_home(HOME.var), &conversation.id, &[id]).await[0].is_some() => {
                         Sent::Accepted
                     }
                     _ => Sent::Refused(Limit::Failed(error.to_string())),
@@ -386,7 +382,7 @@ impl Harness for Sessions {
                 return Vec::new();
             };
             let wanted: Vec<&str> = ids.iter().map(String::as_str).collect();
-            let found = delivery(&route, &conversation.id, &wanted).await;
+            let found = delivery(&route, self.profile.agent_home(HOME.var), &conversation.id, &wanted).await;
             ids.iter()
                 .zip(found)
                 .filter(|(_, found)| *found == Some(false))
