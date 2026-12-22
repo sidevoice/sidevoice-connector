@@ -1,5 +1,5 @@
 //! Grok Build 2.0 as a harness: a conversation is a session of an agent-host daemon, found from the daemon that
-//! started this MCP server, reached with the daemon's `SendMessage` (idle or busy; a busy one is queued), and followed
+//! started this MCP server, reached with the daemon's `SendMessage` (idle) or a steer into its running turn, and followed
 //! through its `ListSessions` and `ListQueuedTurns`.
 
 use super::{call, canonical, delivery, desktop_route, listen_route, sessions, stored, HOME};
@@ -246,6 +246,38 @@ fn message_request(session: &str, text: &str, model: Option<String>, message_id:
     json!({"sessionId":session,"text":text,"modelId":model,"messageId":message_id})
 }
 
+/// The call that delivers `text` to the session `listed` (as the daemon lists it, when it does), and its request. A
+/// running turn is steered: `SendAction` with an `injectContextAction` naming that turn (`runningTurnId`) hands the
+/// message to it (the action the daemon builds for its own send-now steer); the daemon queues it as the next turn
+/// when that turn has ended by then. Else, or with no message id to inject it as, `SendMessage` ([`message_request`]).
+/// Neither names a `clientInstanceId`, for the reason `message_request` gives.
+fn delivery_request(
+    session: &str,
+    listed: Option<&Value>,
+    text: &str,
+    message_id: &Value,
+) -> (&'static str, Value) {
+    let running = listed
+        .filter(|listed| listed["status"] == RUNNING)
+        .and_then(|listed| listed["runningTurnId"].as_str())
+        .filter(|turn| !turn.is_empty());
+    match (running, message_id.as_str().filter(|id| !id.is_empty())) {
+        (Some(turn), Some(id)) => (
+            "SendAction",
+            json!({"sessionId":session,"action":{"injectContextAction":{
+                "injectionId":id,
+                "expectedRunId":turn,
+                "userContext":{"userMessage":{"text":text,"messageId":id}},
+            }}}),
+        ),
+        // A turn without a model runs on the default one: the session's own is named again.
+        _ => {
+            let model = listed.and_then(|listed| listed["requestedModel"]["modelId"].as_str());
+            ("SendMessage", message_request(session, text, model.map(str::to_owned), message_id))
+        }
+    }
+}
+
 /// What the daemon listed when no conversation could be told: each session's status and folders, never its messages,
 /// and the folder this server runs in.
 fn log_listed(listed: &[Value], cwd: &Path) {
@@ -320,14 +352,10 @@ impl Harness for Sessions {
             let Ok(text) = envelope(message) else {
                 return Sent::Refused(Limit::Failed("the message has no envelope".into()));
             };
-            // A turn without a model runs on the default one: the session's own is named again.
-            let model = session(&route, &conversation.id).await.and_then(|session| {
-                session["requestedModel"]["modelId"]
-                    .as_str()
-                    .map(str::to_owned)
-            });
-            let request = message_request(&conversation.id, &text, model, &message["message_id"]);
-            match call(&route, "SendMessage", &request).await {
+            let listed = session(&route, &conversation.id).await;
+            let (method, request) =
+                delivery_request(&conversation.id, listed.as_ref(), &text, &message["message_id"]);
+            match call(&route, method, &request).await {
                 Ok(_) => Sent::Accepted,
                 // A call that timed out after its body went may have been taken: refusing it would have the turn sent twice.
                 Err(error) => match message["message_id"].as_str() {
@@ -370,8 +398,8 @@ impl Harness for Sessions {
         })
     }
 
-    /// The daemon queues a message behind a running turn and takes it from the queue when it starts the turn: a
-    /// message no longer queued and held by the session's turns is one the agent has.
+    /// A queued message leaves the daemon's queue when its turn starts, and a steered one opens a turn inside the running
+    /// run when the agent takes it: a message not queued and held by the session's turns is one the agent has.
     fn received<'a>(
         &'a self,
         conversation: &'a Conversation,
@@ -502,6 +530,31 @@ mod tests {
             json!({"sessionId":"s1","text":"hi","modelId":"m","messageId":"id-1"})
         );
         assert!(request.get("clientInstanceId").is_none());
+    }
+
+    #[test]
+    fn a_message_steers_the_running_turn_as_the_sessions_owner() {
+        let running = json!({"sessionId":"s1","status":RUNNING,"runningTurnId":"t1","requestedModel":{"modelId":"m"}});
+        let (method, request) = delivery_request("s1", Some(&running), "hi", &json!("id-1"));
+        assert_eq!(method, "SendAction");
+        assert_eq!(
+            request,
+            json!({"sessionId":"s1","action":{"injectContextAction":{"injectionId":"id-1","expectedRunId":"t1",
+                "userContext":{"userMessage":{"text":"hi","messageId":"id-1"}}}}})
+        );
+        assert!(request.get("clientInstanceId").is_none());
+    }
+
+    #[test]
+    fn a_message_is_sent_as_a_turn_when_no_turn_runs_or_it_has_no_id() {
+        let idle = json!({"sessionId":"s1","status":IDLE,"runningTurnId":"t0","requestedModel":{"modelId":"m"}});
+        let turn = message_request("s1", "hi", Some("m".into()), &json!("id-1"));
+        assert_eq!(delivery_request("s1", Some(&idle), "hi", &json!("id-1")), ("SendMessage", turn));
+        let running = json!({"sessionId":"s1","status":RUNNING});
+        assert_eq!(delivery_request("s1", Some(&running), "hi", &json!("id-1")).0, "SendMessage");
+        let running = json!({"sessionId":"s1","status":RUNNING,"runningTurnId":"t1"});
+        assert_eq!(delivery_request("s1", Some(&running), "hi", &Value::Null).0, "SendMessage");
+        assert_eq!(delivery_request("s1", None, "hi", &json!("id-1")).0, "SendMessage");
     }
 
     #[test]
