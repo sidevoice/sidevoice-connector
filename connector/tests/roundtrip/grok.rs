@@ -10,14 +10,18 @@
 
 use super::driver::{self, World, MODEL};
 use super::mock::Hooks;
-use super::support::{private_dir, until};
+use super::support::{private_dir, until, Process};
 use serde_json::{json, Value};
+use sidevoice_connector::adapters::grok;
 use std::any::Any;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub fn join(world: &World) -> (String, Box<dyn Any>) {
+/// What both shapes share: the mock's hooks, Grok's private home with the mock as its only model, and the connector
+/// registered in it. Returns the `grok` program and Grok's home.
+fn setup(world: &World) -> (PathBuf, PathBuf) {
     // Grok 2.0 shows the model no MCP tool of its own: one `CallMcpTool` takes the server, the tool and its arguments.
     world.mock.hooks(Hooks {
         wrap: |name, args| {
@@ -39,6 +43,11 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
     )
     .unwrap();
     world.register("grok", program.parent().unwrap());
+    (program, home)
+}
+
+pub fn join(world: &World) -> (String, Box<dyn Any>) {
+    let (program, home) = setup(world);
     let tmux = Tmux(format!("sv-grok-{}", std::process::id()));
     // `--trust`: the folder is trusted, as a person answers the first time Grok opens it.
     let mut start = vec![
@@ -77,6 +86,97 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
     });
     (thread, Box::new(tmux))
 }
+
+/// The desktop app's shape: one agent-host daemon with no CLI window (`grok agent-host run`, as the Agents Window
+/// runs its own), driven over its API as the app drives it, with two chats running a turn at once in the same folder.
+/// The daemon starts one MCP server for both, so the join cannot be told by its window or by the only running turn:
+/// the connector answers it with a tag, the chat calls again with it, and the connector finds the tag in that chat's
+/// stored turns (the tag flow).
+pub fn join_desktop(world: &World) -> (String, Box<dyn Any>) {
+    let (program, home) = setup(world);
+    let log = std::fs::File::create(world.profile.root.join("grok-daemon.log")).unwrap();
+    // Its stdin stays open while the test holds it: the daemon stops when it closes.
+    let daemon = world
+        .profile
+        .command(&program)
+        .args(["agent-host", "run"])
+        .current_dir(&world.profile.root)
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
+        .map(Process)
+        .expect("start Grok's agent-host daemon");
+    let route: OsString = home.join("agent-host/daemon.sock").into();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let call =
+        |method: &str, request: Value| runtime.block_on(grok::call(&route, method, &request));
+    let status = |id: &str| {
+        let listed = call("ListSessions", json!({"allWorkspaces": true})).ok()?;
+        listed["sessions"]
+            .as_array()?
+            .iter()
+            .find(|session| session["sessionId"] == id)?["status"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    until("Grok's daemon answers", 120, || {
+        call("ListSessions", json!({"allWorkspaces": true})).ok()
+    });
+    let folder = world.profile.root.to_string_lossy().into_owned();
+    let [other, chat] = [(); 2].map(|()| uuid::Uuid::new_v4().to_string());
+    for id in [&other, &chat] {
+        call(
+            "CreateSession",
+            json!({"sessionId": id, "clientInstanceId": APP, "sessionOptions": {"workspacePaths": [folder]}}),
+        )
+        .expect("CreateSession");
+        // The app, which made the chat and owns it, pushes it the person's permission rules: the sidevoice tools are
+        // allowed, as in the CLI's config.
+        let pushed = call(
+            "PushAgentHostSessionPermissions",
+            json!({"sessionId": id, "clientInstanceId": APP, "permissions": {"approvalMode": "ALLOWLIST", "allow": ["Mcp(sidevoice:*)"]}}),
+        )
+        .expect("PushAgentHostSessionPermissions");
+        assert_eq!(pushed["accepted"], true, "{pushed}");
+    }
+    // The person's message, as the app sends it: a user message in agent mode (the mode a chat's first turn runs in).
+    let send = |id: &str, text: &str| {
+        let message =
+            json!({"text": text, "messageId": uuid::Uuid::new_v4().to_string(), "mode": "AGENT"});
+        call(
+            "SendAction",
+            json!({"sessionId": id, "modelId": MODEL, "action": {"userMessageAction": {"userMessage": message}}}),
+        )
+        .expect("SendAction");
+    };
+    // The other chat runs a long turn; meanwhile the person asks this one to join voice.
+    send(&other, "HOLD this turn");
+    until("the other chat runs its turn", 60, || {
+        (status(&other)? == RUNNING).then_some(())
+    });
+    send(&chat, "JOIN voice");
+    let tag = until(
+        "the chat calls voice_connect again with the tag it was given",
+        90,
+        || world.mock.tagged(),
+    );
+    eprintln!("grok desktop: the join was asked for tag {tag}");
+    assert_eq!(
+        status(&other).as_deref(),
+        Some(RUNNING),
+        "the other chat must still run its turn when the tagged join is made"
+    );
+    (chat, Box::new(daemon))
+}
+
+/// The client the test plays: the app that makes the chats.
+const APP: &str = "sidevoice-roundtrip-app";
+
+const RUNNING: &str = "AGENT_HOST_SESSION_STATUS_RUNNING";
 
 fn program() -> PathBuf {
     if let Some(program) = std::env::var_os("SIDEVOICE_TEST_GROK") {
@@ -140,4 +240,10 @@ fn session(file: &Path, cwd: &Path) -> Option<String> {
 #[ignore = "needs the pinned core and Grok Build 2.0: see the header of main.rs"]
 fn grok() {
     driver::run("grok", join);
+}
+
+#[test]
+#[ignore = "needs the pinned core and Grok Build 2.0: see the header of main.rs"]
+fn grok_desktop() {
+    driver::run("grok", join_desktop);
 }
