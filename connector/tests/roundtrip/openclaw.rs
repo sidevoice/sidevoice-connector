@@ -2,6 +2,9 @@
 //! of its own on a test port, and a session made and given its first turn over the Gateway's WebSocket, as the TUI and
 //! the Control UI do. No terminal is needed. OpenClaw run without a Gateway is not covered by the connector.
 //!
+//! Busy delivery: steer. The connector sends over the Gateway with `chat.send` and `queueMode: "steer"`, which joins
+//! the running turn; asserted by `driver::run`.
+//!
 //! `SIDEVOICE_TEST_OPENCLAW`: the `openclaw` program (default: on `PATH`; it needs Node 24.16 or later on `PATH` too).
 //! `SIDEVOICE_TEST_OPENCLAW_PORT`: the Gateway's port (default 40180).
 
