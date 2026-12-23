@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.3](https://github.com/sidevoice/sidevoice-connector/compare/v0.23.2...v0.23.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **openclaw:** hand OPENCLAW_STATE_DIR to the MCP server ([#464](https://github.com/sidevoice/sidevoice-connector/issues/464)) ([652c131](https://github.com/sidevoice/sidevoice-connector/commit/652c1313e92bbb99b3ef98d1b9c1b53e9f1a1a99))
+
 ## [0.23.2](https://github.com/sidevoice/sidevoice-connector/compare/v0.23.1...v0.23.2) (2026-12-22)
 
 
