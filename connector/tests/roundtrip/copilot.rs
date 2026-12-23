@@ -36,6 +36,8 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
         .profile
         .command(bin.join("copilot"))
         .env("PATH", &bin)
+        .env("COPILOT_OFFLINE", "true")
+        .env("COPILOT_AUTO_UPDATE", "false")
         .arg("--version")
         .output()
         .unwrap();
