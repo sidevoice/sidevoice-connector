@@ -1,23 +1,27 @@
 //! GitHub Copilot CLI: its interactive session in a pseudo-terminal (`script`), which is where a person runs it and the
 //! only place Copilot loads user extensions, the connector's way into the session. The connector registers itself, and
 //! installs its extension, through `agents connect`; what a person answers on first use (folder trust, the MCP tools)
-//! is seeded. The model API is the mock's chat completions endpoint (Copilot's bring-your-own-model mode, no login).
+//! is seeded. The model API is the mock's chat completions endpoint (Copilot's bring-your-own-model mode,
+//! `COPILOT_PROVIDER_BASE_URL` with `COPILOT_OFFLINE`: no GitHub login, no network).
+//!
+//! Busy delivery: steer. The connector's extension hands a message to `session.send` with `mode: "immediate"`, which
+//! Copilot's SDK adds to the running turn; asserted by [`driver::run`].
 //!
 //! Unix only (`script`); Windows is not covered by this test.
 //!
-//! `SIDEVOICE_TEST_COPILOT`: the `copilot` program (default: on `PATH`).
+//! `SIDEVOICE_TEST_COPILOT`: the `copilot` program (default: `target/copilot` as `npm i --prefix target/copilot
+//! @github/copilot` leaves it, else `PATH`).
 #![cfg(unix)]
 
 use super::driver::{self, World, MODEL};
 use super::support::{until, Process};
 use serde_json::{json, Value};
 use std::any::Any;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 pub fn join(world: &World) -> (String, Box<dyn Any>) {
-    let program = std::env::var_os("SIDEVOICE_TEST_COPILOT")
-        .map(Into::into)
-        .unwrap_or_else(|| which::which("copilot").expect("no `copilot` on PATH"));
+    let program = program();
     let home = world.profile.agent_home("COPILOT_HOME");
     let cwd = world.profile.root.clone();
     // Copilot's launcher is a Node script: the directory of the CLI the connector finds holds node beside it.
@@ -32,6 +36,8 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
         .profile
         .command(bin.join("copilot"))
         .env("PATH", &bin)
+        .env("COPILOT_OFFLINE", "true")
+        .env("COPILOT_AUTO_UPDATE", "false")
         .arg("--version")
         .output()
         .unwrap();
@@ -55,7 +61,8 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
         .profile
         .command(which::which("script").expect("no `script`"));
     if cfg!(target_os = "macos") {
-        command.args(["-q", "/dev/null", "sh", "-c", &start]);
+        // `script` finds the shell on `PATH`, which holds only Copilot and node here.
+        command.args(["-q", "/dev/null", "/bin/sh", "-c", &start]);
     } else {
         command.args(["-qfc", &start, "/dev/null"]);
     }
@@ -92,8 +99,18 @@ pub fn join(world: &World) -> (String, Box<dyn Any>) {
     (id, Box::new((input, process)))
 }
 
+fn program() -> PathBuf {
+    if let Some(program) = std::env::var_os("SIDEVOICE_TEST_COPILOT") {
+        return program.into();
+    }
+    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/copilot/node_modules/.bin");
+    which::which_in("copilot", Some(&bin), &bin)
+        .or_else(|_| which::which("copilot"))
+        .expect("no `copilot`: set SIDEVOICE_TEST_COPILOT")
+}
+
 #[test]
 #[ignore = "needs the pinned core and a Copilot CLI: see the header of main.rs"]
 fn copilot() {
-    driver::run_queued("copilot", join);
+    driver::run("copilot", join);
 }

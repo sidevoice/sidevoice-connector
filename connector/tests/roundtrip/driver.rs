@@ -180,19 +180,22 @@ fn token() -> String {
     format!("RT-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]).to_uppercase()
 }
 
-/// The suite for the harness the connector names `id` (`claude`, `codex`, ...: what `identify` must answer). `join`
+/// The suite for the harness the connector names `id` (its adapter's id: what `identify` must answer). `join`
 /// is the harness's whole part: it starts the CLI against `world.mock` (told to run [`MODEL`]) with the connector
 /// registered through `world.register`, has the agent join voice by itself, as it does when the person asks (a first
 /// prompt `JOIN voice`), waits for that turn to end, and returns the conversation's id as the agent names it, and a
-/// guard that stops the CLI when dropped. The harness takes a message that arrives during a turn into that turn (steer):
-/// the busy step asserts the mock saw it continue the running turn.
+/// guard that stops the CLI when dropped. The harness takes a message that arrives during a turn into that turn
+/// (steer): the busy step asserts the mock saw it continue the running turn.
+///
+/// Steer or queue is each harness's own declaration, in its file: its header says which its adapter does, and its test
+/// calls this or [`run_queued`] to match.
 pub fn run(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
     suite(id, join, Route::Steered);
 }
 
 /// [`run`] for a harness that holds a message that arrives during a turn for a new one (queue only): the busy step
 /// asserts the mock saw it open a new turn, after the running one's answer.
-#[allow(dead_code)] // the queue-only adapters (Copilot, ...) call it from their own branches
+#[allow(dead_code)] // called only by the file of a harness that queues
 pub fn run_queued(id: &str, join: fn(&World) -> (String, Box<dyn Any>)) {
     suite(id, join, Route::Queued);
 }
@@ -202,7 +205,7 @@ fn suite(id: &str, join: fn(&World) -> (String, Box<dyn Any>), busy: Route) {
     let (thread, _agent) = join(&world);
 
     // Identify: the connector bound the conversation the agent names, to this harness, and can reach it.
-    // The agent's own record of the session (Claude Code's) can land a moment after the binding: reachable is waited for.
+    // The agent's own record of the session can land a moment after the binding: reachable is waited for.
     let joined = until(
         "the connector binds the conversation and reaches it",
         60,

@@ -3,8 +3,13 @@
 //! as the TUI does; no terminal is needed. The model API is the mock's chat completions endpoint, the only provider in
 //! the private config.
 //!
+//! Busy delivery: steer. The connector prompts with `delivery: steer`, which OpenCode adds to the running turn before
+//! its next model call; asserted by `driver::run` and, on a turn that is surely running, by `opencode_busy_steer`.
+//!
 //! `SIDEVOICE_TEST_OPENCODE`: the `opencode` program (default: `target/opencode` as `npm i --prefix target/opencode
-//! @opencode/cli` leaves it, else `PATH`). `SIDEVOICE_TEST_OPENCODE_PORT`: the service's port (default: its own).
+//! @opencode/cli` leaves it, else `PATH`). On Windows the connector finds it only on the login PATH, which it reads from
+//! the registry: there it must be installed where a person's is (`npm i -g`), not in `target/opencode`.
+//! `SIDEVOICE_TEST_OPENCODE_PORT`: the service's port (default: its own).
 
 use super::driver::{World, MODEL};
 use super::support::until;

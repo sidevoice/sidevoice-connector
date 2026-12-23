@@ -55,6 +55,20 @@ jobs:
           curl -fsSL https://x.ai/cli/unified/install.sh | bash -s 2.0.25
       - name: OpenClaw, as pinned for the suite
         run: npm install --global openclaw@2026.12.15 --allow-scripts=openclaw
+      # On Windows the connector finds a CLI on the login PATH, which it reads from the registry: a global npm install
+      # (where a person's lands, on the machine's or the user's Path), not a private prefix.
       - name: OpenCode 2, as pinned for the suite
-        run: npm install --prefix target/opencode @opencode/cli@2.6.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Windows ]; then
+            npm install --global @opencode/cli@2.6.1
+          else
+            npm install --prefix target/opencode @opencode/cli@2.6.1
+          fi
+      # GitHub Copilot CLI, pinned; run in its bring-your-own-model mode against the mock, so no GitHub login. Its test
+      # drives the interactive session through `script`: Unix only.
+      - name: GitHub Copilot CLI, as pinned for the suite
+        if: runner.os != 'Windows'
+        run: npm install --prefix target/copilot @github/copilot@1.0.129
       - run: cargo test --locked -p sidevoice-connector --test roundtrip -- --ignored --nocapture --test-threads=1

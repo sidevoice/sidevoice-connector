@@ -4,6 +4,9 @@
 //! protocol would (the small client below, not the connector's own); no terminal is needed.
 //! The model API is the mock's Responses endpoint, set as Codex's only provider in its private home.
 //!
+//! Busy delivery: steer. The connector steers a message into the running turn over the daemon (`turn/steer`) and
+//! queues it with `codex queue` only when it cannot; asserted by [`driver::run`].
+//!
 //! Unix only: Codex documents no daemon endpoint on Windows, so there the connector can only `codex queue` into a
 //! thread, and a thread cannot be made without a terminal; Windows is not covered by this route.
 //!
