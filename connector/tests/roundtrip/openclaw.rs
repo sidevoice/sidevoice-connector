@@ -2,15 +2,37 @@
 //! of its own on a test port, and a session made and given its first turn over the Gateway's WebSocket, as the TUI and
 //! the Control UI do. No terminal is needed. OpenClaw run without a Gateway is not covered by the connector.
 //!
+//! Busy delivery: steer. The connector sends over the Gateway with `chat.send` and `queueMode: "steer"`, which joins
+//! the running turn; asserted by `driver::run`.
+//!
 //! `SIDEVOICE_TEST_OPENCLAW`: the `openclaw` program (default: on `PATH`; it needs Node 24.16 or later on `PATH` too).
 //! `SIDEVOICE_TEST_OPENCLAW_PORT`: the Gateway's port (default 40180).
 
 use super::driver::{World, MODEL};
-use super::support::{connector_ipc, until, Process};
+use super::support::{until, LocalStream, Process};
 use serde_json::json;
 use sidevoice_connector::adapters::openclaw::request;
+use sidevoice_connector::platform::ipc::Endpoint;
 use std::any::Any;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::Stdio;
+
+/// A client of the connector at `endpoint`, held open: a connector with a client does not stop for being idle. Any
+/// request but a status makes it one; this one asks for the messages of no conversation.
+fn hold(endpoint: &Endpoint) -> LocalStream {
+    let mut stream = LocalStream::connect(endpoint).expect("the connector");
+    writeln!(
+        stream,
+        "{}",
+        json!({"id": 1, "method": "get_messages", "params": {}})
+    )
+    .unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut answer = String::new();
+    BufReader::new(&mut stream).read_line(&mut answer).unwrap();
+    stream
+}
 
 fn join(world: &World) -> (String, Box<dyn Any>) {
     let program = std::env::var_os("SIDEVOICE_TEST_OPENCLAW")
@@ -39,40 +61,52 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
         )),
     )
     .unwrap();
+    // OpenClaw is given the profile's directories as plain paths: the suite's are canonical, on Windows verbatim
+    // (`\\?\C:\...`), and OpenClaw (Node) cuts such a path down to a bare drive and fails on it ("EISDIR: illegal
+    // operation on a directory, realpath 'C:'"). A person's are plain.
     let openclaw = |args: &[&str]| {
         let mut command = world.profile.command(&program);
+        for (name, value) in world.profile.env() {
+            command.env(name, dunce::simplified(Path::new(&value)));
+        }
         command.env("PATH", &path).args(args);
         command
     };
-    let onboarded = openclaw(&[
-        "onboard",
-        "--non-interactive",
-        "--accept-risk",
-        "--skip-health",
-        "--skip-daemon",
-        "--skip-bootstrap",
-        "--auth-choice",
-        "custom-api-key",
-        "--custom-no-auth",
-        "--custom-model-id",
-        MODEL,
-        "--gateway-auth",
-        "token",
-        "--gateway-token",
-        token,
-    ])
-    .args([
-        "--custom-base-url",
-        &format!("{}/v1", world.mock.url),
-        "--gateway-port",
-        &port.to_string(),
-    ])
-    .output()
-    .unwrap();
+    // The connector stops after 15 s with no client and no binding, and the Gateway can take longer to start. Held,
+    // this client keeps the profile's connector up, so the agent's MCP server finds it and does not start one of its
+    // own inside OpenClaw's tree: on Linux OpenClaw ends its MCP server's descendants with it, that connector too.
+    let held = hold(&world.profile.connector_endpoint());
+    let onboarded = openclaw(&[])
+        .args([
+            "onboard",
+            "--non-interactive",
+            "--accept-risk",
+            "--skip-health",
+            "--skip-daemon",
+            "--skip-bootstrap",
+            "--auth-choice",
+            "custom-api-key",
+            "--custom-no-auth",
+            "--custom-model-id",
+            MODEL,
+            "--gateway-auth",
+            "token",
+            "--gateway-token",
+            token,
+        ])
+        .args([
+            "--custom-base-url",
+            &format!("{}/v1", world.mock.url),
+            "--gateway-port",
+            &port.to_string(),
+        ])
+        .output()
+        .unwrap();
     assert!(
         onboarded.status.success(),
-        "onboard: {}",
-        String::from_utf8_lossy(&onboarded.stdout)
+        "onboard: {}{}",
+        String::from_utf8_lossy(&onboarded.stdout),
+        String::from_utf8_lossy(&onboarded.stderr)
     );
     world.register("openclaw", program.parent().unwrap());
     // The MCP tools are in the request, not behind OpenClaw's Tool Search: the mock calls them by name.
@@ -88,7 +122,7 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
     let log = world.profile.root.join("gateway.log");
     let out = std::fs::File::create(&log).unwrap();
     let gateway = openclaw(&["gateway", "run", "--port", &port.to_string()])
-        .current_dir(&world.profile.root)
+        .current_dir(dunce::simplified(&world.profile.root))
         .stdin(Stdio::null())
         .stdout(out.try_clone().unwrap())
         .stderr(out)
@@ -102,11 +136,6 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
             .then_some(())
     });
 
-    // The Gateway takes longer to start than an unmanaged connector waits for a client (15 s): one that has stopped is
-    // started again, so the agent's MCP server finds it and does not start one of its own inside OpenClaw's tree.
-    let connector = connector_ipc(&world.profile.connector_endpoint(), "status")
-        .is_none()
-        .then(|| world.profile.start_connector());
     let key = request(port, token, "sessions.create", json!({"agentId":"main"})).unwrap()["key"]
         .as_str()
         .expect("the session's key")
@@ -134,7 +163,7 @@ fn join(world: &World) -> (String, Box<dyn Any>) {
                 .is_some_and(|messages| messages.len() >= 4))
         .then_some(())
     });
-    (key, Box::new((gateway, connector)))
+    (key, Box::new((gateway, held)))
 }
 
 #[test]
