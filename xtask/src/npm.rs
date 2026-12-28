@@ -144,8 +144,8 @@ pub(crate) fn launcher_manifest(version: &str) -> Result<Value> {
     let mut manifest = common_fields(
         LAUNCHER,
         version,
-        "Give your coding agent a voice: Sidevoice turns your Claude Code, Codex or Grok Build conversation into a voice \
-         call. Run `npx sidevoice install` on the machine where your agents run.",
+        "Give your AI agent a voice: Sidevoice turns your conversation with Claude Code, Codex, Grok Build, GitHub \
+         Copilot, OpenCode or OpenClaw into a voice call. Run `npx sidevoice install` on the machine where your agents run.",
     );
     let mut dependencies = serde_json::Map::new();
     for target in TARGETS.iter().map(|target| target.name) {
@@ -156,10 +156,13 @@ pub(crate) fn launcher_manifest(version: &str) -> Result<Value> {
         "voice",
         "speech",
         "mcp",
-        "coding-agent",
+        "ai-agent",
         "claude-code",
         "codex",
         "grok",
+        "github-copilot",
+        "opencode",
+        "openclaw",
         "cli"
     ]);
     manifest["bin"] = json!({LAUNCHER: LAUNCHER_BIN});
@@ -196,8 +199,9 @@ fn launcher_readme(version: &str) -> Result<String> {
         })
         .collect();
     Ok(format!(
-        "# sidevoice\n\nGive your coding agent a voice. Sidevoice turns the conversation you already have with your \
-         agent (Claude Code, Codex, Grok Build) into a voice call: it keeps its context and keeps writing as usual, \
+        "# sidevoice\n\nGive your AI agent a voice. Sidevoice turns the conversation you already have with your \
+         agent (Claude Code, Codex, Grok Build, GitHub Copilot, OpenCode, OpenClaw) into a voice call: it keeps its \
+         context and keeps writing as usual, \
          speaks its replies, and you answer by voice.\n\n## Install\n\nOn the machine where your agents run:\n\n\
          ```sh\nnpx sidevoice install\n```\n\nThen pair the Sidevoice app with `npx sidevoice pair-device`. A release \
          candidate, when there is one: `npx sidevoice@next install`.\n\n## Requirements\n\nOne of these platforms:\n\n{}\n\nand Node.js 18 or newer, \
