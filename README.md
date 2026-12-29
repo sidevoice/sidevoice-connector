@@ -10,7 +10,6 @@
   <a href="https://github.com/sidevoice/sidevoice-connector/actions/workflows/release.yml"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/ci/sidevoice/sidevoice-connector.svg?variant=secondary&size=sm&workflow=release.yml&branch=main&mode=dark" /><img alt="release build status" src="https://shieldcn.dev/github/ci/sidevoice/sidevoice-connector.svg?variant=secondary&size=sm&workflow=release.yml&branch=main&mode=light" /></picture></a>
   <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/license/sidevoice/sidevoice-connector.svg?variant=secondary&size=sm&mode=dark" /><img alt="licence" src="https://shieldcn.dev/github/license/sidevoice/sidevoice-connector.svg?variant=secondary&size=sm&mode=light" /></picture></a>
   <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/node-18+.svg?variant=secondary&size=sm&logo=nodedotjs&mode=dark" /><img alt="requires Node.js 18 or newer" src="https://shieldcn.dev/badge/node-18+.svg?variant=secondary&size=sm&logo=nodedotjs&mode=light" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/status-beta.svg?variant=secondary&size=sm&mode=dark" /><img alt="status: beta" src="https://shieldcn.dev/badge/status-beta.svg?variant=secondary&size=sm&mode=light" /></picture>
 </p>
 
 # sidevoice-connector
@@ -84,7 +83,7 @@ Any other agent can receive through an HTTP endpoint of its own (`SIDEVOICE_DELI
 
 ## Status
 
-Beta. What works today: the install above on macOS, Linux and Windows, pairing devices with the machine, voice calls with
+What works today: the install above on macOS, Linux and Windows, pairing devices with the machine, voice calls with
 your agents' conversations from the desktop app, interrupting a reply, and replies spoken while the agent keeps
 working. From outside your network, you need an HTTPS address of your own for the machine (a
 [reverse proxy](https://github.com/sidevoice/sidevoice-core#behind-a-reverse-proxy), say); a relay that does this for
