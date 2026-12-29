@@ -1,6 +1,6 @@
 # Sidevoice connector
 
-One binary, `sidevoice-connector`, that links this machine's agent conversations (Claude Code, Codex, Grok Build) to the
+One binary, `sidevoice-connector`, that links this machine's agent conversations (Claude Code, Codex, Grok Build, GitHub Copilot, OpenCode, OpenClaw) to the
 Sidevoice core: it installs itself and the core it carries (`install`, below), serves MCP to each conversation and
 runs the machine's connector daemon, which holds the link to the core. On npm it is `sidevoice`, whose launcher runs
 this binary from the platform package (RELEASING.md); the command is then `sidevoice`.
@@ -22,7 +22,7 @@ The core exposes this as a boolean fact, and the web waits three seconds before 
 | `mcp` | MCP over stdio for one conversation; it reaches the daemon over `connector.sock`. |
 | `connector [--service]` | The daemon: one per data directory. `--service` (or `SIDEVOICE_SERVICE=launchd\|systemd`) when a service manager runs it. |
 | `agents [--json]` | The agents on this computer and whether they use Sidevoice. |
-| `agents connect\|disconnect\|dismiss\|check <claude\|codex\|grok> [--json]` | Registers Sidevoice with an agent, removes its registration, dismisses the new-agent notice, or checks that its registration works (below). Only an entry Sidevoice wrote is ever changed. |
+| `agents connect\|disconnect\|dismiss\|check <claude\|codex\|grok\|copilot\|opencode\|openclaw> [--json]` | Registers Sidevoice with an agent, removes its registration, dismisses the new-agent notice, or checks that its registration works (below). Only an entry Sidevoice wrote is ever changed. |
 | `service <install\|start\|stop\|restart\|status\|uninstall> [--json]` | The login service: two jobs under launchd, the systemd user manager or Task Scheduler; with no manager, Sidevoice on demand (below; on Windows the core runs only as its task). |
 | `service login <on\|off\|status> [--json]` | Whether the login service starts at the next login, and only that: turning it off stops nothing, turning it on starts nothing (below). |
 | `crash-reports <on\|off\|status> [--json]` | Whether this machine sends crash reports: the **core's** one setting, asked and changed through the core (so the core must be running; otherwise `crash-reports.core-unavailable`). `off` also deletes this connector's pending crash records and its random id (and fails if they cannot be deleted). Prints `on` or `off`; `--json`: `{ok, send}`. See "Crash reports" below. |

@@ -15,6 +15,9 @@
 
 # sidevoice-connector
 
+Talk to your AI agents instead of reading them. [Sidevoice](https://sidevoice.ai) is open source, local-first voice
+for AI agents. [Download the app](https://sidevoice.ai/#install).
+
 Reading your AI agent's plans, diffs and summaries all day is tiring. **Sidevoice** turns the conversation you
 already have with your agent into a voice call. The agent keeps its context and keeps writing as usual; it also
 speaks its replies, and you answer by voice and can interrupt it — from the sofa or on a walk, not only at your desk.
@@ -54,7 +57,7 @@ your machine (`@sidevoice/sidevoice-<os>-<cpu>`, with the core inside); installi
 
    It installs and starts this machine's core and lists the agents it finds. It connects none of them by itself:
    run in a terminal, it offers to connect them (none unless you choose); otherwise connect each one you want from
-   the desktop app, or with `npx sidevoice agents connect <claude|codex|grok>`. It tells you what, if anything,
+   the desktop app, or with `npx sidevoice agents connect <claude|codex|grok|copilot|opencode|openclaw>`. It tells you what, if anything,
    needs a manual step (see [Supported agents](#supported-agents)). An agent you connected with an older Sidevoice
    stays connected.
 
@@ -70,14 +73,18 @@ your machine (`@sidevoice/sidevoice-<os>-<cpu>`, with the core inside); installi
 
 | Agent | Setup | What you say reaches the conversation |
 |---|---|---|
-| Claude Code | Connected when you choose it. | Delivered into the running session. |
-| Codex | Connected when you choose it, through the Codex CLI (without it, Sidevoice prints what to add to `~/.codex/config.toml`); then restart Codex. | Steered into the running turn through the Codex daemon (Codex 0.157 or later, session on the shared daemon); otherwise queued into the thread with `codex queue`. |
+| Claude Code | Connected when you choose it. | Delivered into the running session (Claude Code 2.1.224 or later; 2.1.234 on Windows). A session that bypasses permissions holds it unless its `crossSessionInbound` setting is `accept`, which lets any local process post into that session. |
+| Codex | Connected when you choose it, through the Codex CLI (without it, Sidevoice prints what to add to `~/.codex/config.toml`); then restart Codex. | Steered into the running turn through the Codex daemon (Codex 0.157 or later, session on the shared daemon); otherwise (on Windows, always) queued into the thread with `codex queue`. |
+| Grok Build | Grok Build 2.0 (CLI and Agents Window). Connected when you choose it. | Delivered into the session through Grok Build's agent-host daemon. |
+| GitHub Copilot | CLI, VS Code's Copilot agent and the Copilot app. Connected when you choose it; uses an experimental Copilot extension. | Handed to the session by the extension. It cannot steer a running turn: the message waits until the turn ends. |
+| OpenCode | OpenCode 2 only (CLI and desktop app). Connected when you choose it. | Steered into the session through OpenCode's background service. |
+| OpenClaw | Connected when you choose it. | Steered into the session through OpenClaw's Gateway; `openclaw chat` and `--local`, which run without one, are not supported. |
 
 Any other agent can receive through an HTTP endpoint of its own (`SIDEVOICE_DELIVERY_URL`).
 
 ## Status
 
-Beta. What works today: the install above on macOS and Linux, pairing devices with the machine, voice calls with
+Beta. What works today: the install above on macOS, Linux and Windows, pairing devices with the machine, voice calls with
 your agents' conversations from the desktop app, interrupting a reply, and replies spoken while the agent keeps
 working. Reaching your machine from outside your network needs a relay, which is still being built.
 
@@ -97,7 +104,7 @@ English message.
 | `uninstall` | The reverse of `install`: stops Sidevoice, removes its service jobs and the agent registrations it wrote, then what it installed and its data. Agent configuration it did not write is never edited. |
 | `crash-reports <on\|off\|status>` | Whether this machine sends crash reports. It is the core's setting (one for the machine, the desktop app's switch too), so the core must be running; the connector sends its own reports and asks the core before it does. Off also deletes the connector's pending reports. |
 | `pair-device` | Prints a one-time code (and its QR) that pairs a device with this machine. |
-| `agents` | The agents on this machine and whether they use Sidevoice; `agents connect\|disconnect\|dismiss <claude\|codex\|grok>` changes one. |
+| `agents` | The agents on this machine and whether they use Sidevoice; `agents connect\|disconnect\|dismiss <claude\|codex\|grok\|copilot\|opencode\|openclaw>` changes one. |
 | `service <install\|start\|stop\|restart\|status\|uninstall>` | Sidevoice at login: the core and the connector as two jobs of launchd or the systemd user manager. Without a service manager, Sidevoice runs on demand. |
 | `mcp` | The MCP server an agent starts, one per conversation. You do not run it yourself. |
 | `connector` | The per-machine process the MCP servers share; started on demand, gone when the last conversation leaves. |
