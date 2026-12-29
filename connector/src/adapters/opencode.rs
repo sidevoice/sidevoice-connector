@@ -724,6 +724,19 @@ mod tests {
         assert!(!is_private_server("/usr/bin/opencode serve --port 4096"));
     }
 
+    /// Whether a request has arrived whole: its head, and as much body as the head says.
+    fn is_whole(request: &[u8]) -> bool {
+        let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let head = String::from_utf8_lossy(&request[..end]).to_lowercase();
+        let body: usize = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok())
+            .unwrap_or(0);
+        request.len() >= end + 4 + body
+    }
+
     /// A service answering `GET .../message/<id>` with 200 for one id and 404 for the rest.
     fn fake_service(profile: &Profile, known: &'static str) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -734,10 +747,11 @@ mod tests {
         std::thread::spawn(move || {
             use std::io::{Read, Write};
             for mut stream in listener.incoming().flatten() {
-                // A request can arrive in pieces: read until its head is whole before telling it apart.
+                // A request can arrive in pieces: read it whole, body included. Closing with bytes still unread resets
+                // the connection, and the answer may be lost with it.
                 let mut request = Vec::new();
                 let mut buffer = [0; 2048];
-                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                while !is_whole(&request) {
                     match stream.read(&mut buffer) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => request.extend_from_slice(&buffer[..n]),
