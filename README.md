@@ -79,7 +79,9 @@ Any other agent can receive through an HTTP endpoint of its own (`SIDEVOICE_DELI
 
 Beta. What works today: the install above on macOS and Linux, pairing devices with the machine, voice calls with
 your agents' conversations from the desktop app, interrupting a reply, and replies spoken while the agent keeps
-working. Reaching your machine from outside your network needs a relay, which is still being built.
+working. From outside your network, you need an HTTPS address of your own for the machine (a
+[reverse proxy](https://github.com/sidevoice/sidevoice-core#behind-a-reverse-proxy), say); a relay that does this for
+you is still being built.
 
 The connector's own binaries, published on [GitHub Releases](https://github.com/sidevoice/sidevoice-connector/releases),
 run on macOS on Apple silicon, on Windows x86_64 and on Linux x86_64 and arm64 with **glibc 2.28 or newer** (Debian 10, Ubuntu 20.04,
