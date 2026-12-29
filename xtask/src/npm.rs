@@ -147,6 +147,8 @@ pub(crate) fn launcher_manifest(version: &str) -> Result<Value> {
         "Give your AI agent a voice: Sidevoice turns your conversation with Claude Code, Codex, Grok Build, GitHub \
          Copilot, OpenCode or OpenClaw into a voice call. Run `npx sidevoice install` on the machine where your agents run.",
     );
+    // The launcher is the package people find: its page leads to the product, the platform ones to the repository.
+    manifest["homepage"] = "https://sidevoice.ai".into();
     let mut dependencies = serde_json::Map::new();
     for target in TARGETS.iter().map(|target| target.name) {
         dependencies.insert(platform_package(target)?, version.into());
