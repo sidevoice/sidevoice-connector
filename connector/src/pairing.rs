@@ -111,7 +111,10 @@ pub fn device_text(answer: &Value) -> Result<String> {
         .map(printable)
         .collect();
     if !direct.is_empty() {
-        text.push_str(&format!("\n\nAddresses included in this code: {}. A private HTTP connection in the native app asks for your consent before pairing.", direct.join(", ")));
+        text.push_str(&format!(
+            "\n\nAddresses included in this code: {}.",
+            direct.join(", ")
+        ));
     } else if reach(&payload) == "local-only" {
         text.push_str("\n\nThis code has no address for another device. If this Core listens on the LAN, enter its IP address and port in the native app when pairing; otherwise configure a reachable address.");
     }
@@ -166,7 +169,7 @@ mod tests {
     #[test]
     fn reach_says_where_a_device_code_works() {
         assert_eq!(
-            reach(&json!({"urls": ["http://127.0.0.1:9", "http://192.168.1.4:9"]})),
+            reach(&json!({"urls": ["http://127.0.0.1:9", "https://192.168.1.4:9"]})),
             "direct"
         );
         assert_eq!(
@@ -204,10 +207,9 @@ mod tests {
         assert!(text.contains(&qr_text("SV1.abc").unwrap()));
         assert!(text.contains("no address for another device"));
         let lan = json!({"code":"SV1.abc", "expires_in":600,
-            "payload":{"host":"studio","urls":["http://127.0.0.1:10829","http://192.168.1.7:10829"]}});
+            "payload":{"host":"studio","urls":["http://127.0.0.1:10829","https://192.168.1.7:10829"]}});
         let lan_text = device_text(&lan).unwrap();
-        assert!(lan_text.contains("http://192.168.1.7:10829"));
-        assert!(lan_text.contains("asks for your consent"));
+        assert!(lan_text.contains("https://192.168.1.7:10829"));
         let remote = json!({"code": "SV1.abc", "expires_in": 90, "payload": {"urls": ["https://studio.example"]}});
         let text = device_text(&remote).unwrap();
         assert!(text.contains("valid for 90 seconds"), "{text}");
