@@ -10,20 +10,4 @@ ignore = [
     "RUSTSEC-2026-0457",
     # rmcp 3.5.1: fixed in >=3.9.0; to be updated on its own.
     "RUSTSEC-2026-0462",
-    # serde_json 1.0.151: fixed in >=1.0.156; to be updated on its own.
-    "RUSTSEC-2026-0659",
-    # serde_json 1.0.151: fixed in >=1.0.157; to be updated on its own.
-    "RUSTSEC-2026-0649",
-    "RUSTSEC-2026-0650",
-    # url 2.5.8: fixed in >=2.5.9; to be updated on its own.
-    "RUSTSEC-2026-0592",
-    # webpki-roots 1.0.9: fixed in >=1.0.10; to be updated on its own.
-    "RUSTSEC-2026-0381",
-    # zstd 0.13.3: fixed in ^0.13.4 | >=0.14.3; to be updated on its own.
-    "RUSTSEC-2026-0391",
-    # zstd-safe 7.3.0: fixed in ^7.4.0 | >=8.2.0; to be updated on its own.
-    "RUSTSEC-2026-0398",
-    "RUSTSEC-2026-0403",
-    # zstd-sys 2.1.0+zstd.1.5.7: fixed in >=2.1.2; to be updated on its own.
-    "RUSTSEC-2026-0410",
 ]

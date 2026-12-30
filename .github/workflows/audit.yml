@@ -10,6 +10,10 @@ on:
       - "**/Cargo.lock"
       - .cargo/audit.toml
       - xtask/src/audit.rs
+      - xtask/src/main.rs
+      - xtask/src/util.rs
+      - Cargo.toml
+      - .cargo/config.toml
       - .github/workflows/audit.yml
   workflow_dispatch:
 

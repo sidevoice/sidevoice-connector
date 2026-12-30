@@ -1,5 +1,6 @@
 //! `cargo xtask audit`: every lock file of the repository against the RustSec advisory database, with `cargo audit`
-//! (cargo-audit, on the `PATH`). The advisories accepted for now, and why, are in `.cargo/audit.toml`.
+//! (cargo-audit, on the `PATH`). Vulnerabilities and `unsound` advisories fail it; unmaintained and yanked crates are
+//! warnings. The advisories accepted for now, and why, are in `.cargo/audit.toml`.
 
 use std::process::Command;
 
@@ -19,7 +20,7 @@ pub(crate) fn check() -> Result<(), String> {
     for lock in locks.lines() {
         println!("== {lock}");
         let status = Command::new(&cargo)
-            .args(["audit", "--file", lock])
+            .args(["audit", "--deny", "unsound", "--file", lock])
             .current_dir(&root)
             .status()
             .map_err(|error| format!("cargo audit: {error}"))?;
