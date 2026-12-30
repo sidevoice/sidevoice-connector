@@ -1,0 +1,13 @@
+# Read by `cargo audit` (`cargo xtask audit`, .github/workflows/audit.yml).
+#
+# Each entry was already in the lock files when the check was added (2026-12-30). It is listed so that the check
+# reports what is new; each is left to a dependency update of its own, which removes it from here.
+[advisories]
+ignore = [
+    # rmcp 3.5.1: fixed in >=3.6.0; to be updated on its own.
+    "RUSTSEC-2026-0461",
+    # rmcp 3.5.1: fixed in >=3.7.0; to be updated on its own.
+    "RUSTSEC-2026-0457",
+    # rmcp 3.5.1: fixed in >=3.9.0; to be updated on its own.
+    "RUSTSEC-2026-0462",
+]
