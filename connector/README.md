@@ -75,11 +75,11 @@ Every place comes from the environment, so a disposable profile is just a set of
   to restrict the core to this machine. The same setting is used by the login service and on-demand starts. With a
   compatible core, another device can enter this machine's LAN IP address during pairing without an extra Host
   setting. The compatible Core includes its private interface IP addresses and actual listening port in new pairing
-  codes, up to the web client's code URL limit. The desktop app can prefill one of these addresses; agree to its
-  private `http://` connection warning to continue. That sends the one-time pairing secret and device
-  token over the LAN without TLS. Setting `SIDEVOICE_ALLOWED_HOSTS` disables automatic acceptance of numeric IP
+  codes, up to the web client's code URL limit. The apps reach them over TLS and check the machine's own key, the one the
+  code names, so nothing on the network can read or change what they say; the core answers plain HTTP only to this
+  machine. Setting `SIDEVOICE_ALLOWED_HOSTS` disables automatic acceptance of numeric IP
   Hosts; include the address the other device enters. Allowed Origins may still grant their own Host names. A hosted
-  HTTPS page or public port forward needs a trusted HTTPS/WSS endpoint, not public plain HTTP. Configure these
+  HTTPS page needs a trusted HTTPS/WSS endpoint, and so does a proxy's public name. Configure these
   variables when installing or updating the service;
 - the agents' homes: `$CLAUDE_CONFIG_DIR` (`~/.claude`), `$CODEX_HOME` (`~/.codex`), `$GROK_HOME`
   (`~/.grok`). Each is checked to be the person's and writable by nobody else before it is
