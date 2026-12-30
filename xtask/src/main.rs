@@ -1,5 +1,6 @@
 //! Build tooling for the connector, run as `cargo xtask <command>` (alias in `.cargo/config.toml`).
 //!
+//! - `audit`: every Cargo.lock against the RustSec advisory database (xtask/src/audit.rs).
 //! - `dist`: build the release binary for this host (Linux: against glibc `glibc::FLOOR`, with cargo-zigbuild)
 //!   and package it, with its licence notices and the pinned core release's archive for this host (checked as
 //!   `core` checks it), as the archive `target/dist/sidevoice-connector-<target>.tar.zst`; then `verify` it. The binary in the
@@ -43,6 +44,7 @@
 #![allow(clippy::disallowed_macros)]
 
 mod archive;
+mod audit;
 mod codex;
 mod core;
 mod debug_files;
@@ -102,12 +104,13 @@ pub(crate) const MANIFEST: &str = "sidevoice-connector-manifest.json";
 pub(crate) const KIND: &str = "sidevoice-connector-v1";
 
 const USAGE: &str =
-    "usage: cargo xtask dist [build | package] | unpack ARCHIVE DIR | unpack-core ARCHIVE DIR | verify ARCHIVE | verify-floor ARCHIVE | manifest DIR [--tag vX.Y.Z] | publish DIR TAG | npm ARCHIVE... | npm-smoke | npm-publish TAG | sentry-upload | e2e ARCHIVE | fixtures | core [DIR] | codex [DIR] | testbench [ARGS...]";
+    "usage: cargo xtask audit | dist [build | package] | unpack ARCHIVE DIR | unpack-core ARCHIVE DIR | verify ARCHIVE | verify-floor ARCHIVE | manifest DIR [--tag vX.Y.Z] | publish DIR TAG | npm ARCHIVE... | npm-smoke | npm-publish TAG | sentry-upload | e2e ARCHIVE | fixtures | core [DIR] | codex [DIR] | testbench [ARGS...]";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        ["audit"] => audit::check(),
         ["dist"] => dist::dist(),
         ["dist", "build"] => dist::build(),
         ["dist", "package"] => dist::package(),
